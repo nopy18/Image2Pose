@@ -2,6 +2,18 @@
 
 Image2Pose analyses a local reference image, visualizes whole-body landmarks, and generates an experimental pose for a humanoid Brio actor in GPose.
 
+## Install through Dalamud
+
+In FFXIV, open `/xlsettings` and go to **Experimental → Custom Plugin Repositories**. Paste the following address, click **+**, check **Enabled**, then **Save and Close**.
+
+```text
+https://raw.githubusercontent.com/nopy18/Image2Pose/dalamud/repo.json
+```
+
+Open `/xlplugins`, search for **Image2Pose**, and choose **Install**. Run `/image2pose` to open it. If you previously loaded the DLL as a development plugin, disable that copy before installing. Brio is required for actor posing. The first analysis downloads a verified 134 MB model. GPose application is experimental.
+
+This branch serves the Dalamud feed. The [Windows build and real-image checks](https://github.com/nopy18/Image2Pose/actions/runs/50449084823) passed for [the source revision](https://github.com/nopy18/Image2Pose/tree/f9a1f5bd077e83e829109c3c6737ebdbe04d10d2). The install ZIP contains the runtime files from that build and dependency notices. It omits development symbols and link libraries. Keep this feed URL for future updates.
+
 ## v0.2.0 development preview
 
 - **Whole-body local inference:** DWPose (COCO-WholeBody, 133 points: 17 body, 6 feet, 68 face, 21 per hand) via bundled ONNX Runtime. A two-pass single-person crop refinement improves framing.

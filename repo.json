@@ -1,0 +1,30 @@
+[
+  {
+    "Author": "Image2Pose contributors",
+    "Name": "Image2Pose",
+    "InternalName": "Image2Pose",
+    "AssemblyVersion": "0.2.0.0",
+    "Description": "Analyze a reference photo locally, preview detected body and finger joints, and generate a GPose pose for Brio. Experimental 2.5D fitting. Requires Brio for pose application. The first analysis downloads a verified 134 MB model.",
+    "ApplicableVersion": "any",
+    "RepoUrl": "https://github.com/nopy18/Image2Pose",
+    "DalamudApiLevel": 15,
+    "LoadRequiredState": 0,
+    "LoadSync": false,
+    "CanUnloadAsync": false,
+    "LoadPriority": 0,
+    "Punchline": "Create FFXIV poses from local reference images.",
+    "AcceptsFeedback": false,
+    "Tags": [
+      "gpose",
+      "brio",
+      "pose",
+      "image",
+      "photography"
+    ],
+    "LastUpdate": 1797658214,
+    "DownloadLinkInstall": "https://raw.githubusercontent.com/nopy18/Image2Pose/1e1411483a34e2a96bf9bd5c896747bccd2c3ab9/packages/0.2.0.0/Image2Pose.zip",
+    "DownloadLinkUpdate": "https://raw.githubusercontent.com/nopy18/Image2Pose/1e1411483a34e2a96bf9bd5c896747bccd2c3ab9/packages/0.2.0.0/Image2Pose.zip",
+    "DownloadLinkTesting": "https://raw.githubusercontent.com/nopy18/Image2Pose/1e1411483a34e2a96bf9bd5c896747bccd2c3ab9/packages/0.2.0.0/Image2Pose.zip",
+    "IsTestingExclusive": false
+  }
+]
