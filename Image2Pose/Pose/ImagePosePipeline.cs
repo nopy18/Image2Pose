@@ -87,7 +87,10 @@ internal sealed class ImagePosePipeline : IDisposable
             using var results = session.Run(new[] { NamedOnnxValue.CreateFromTensor(inputName, input) });
             var output = results.First().AsTensor<float>();
 
-            if (output.Rank != 4 || output.Dimensions[2] != 17 || output.Dimensions[3] != 3)
+            var validOutput = output.Rank == 4
+                ? output.Dimensions[2] == 17 && output.Dimensions[3] == 3
+                : output.Rank == 3 && output.Dimensions[1] == 17 && output.Dimensions[2] == 3;
+            if (!validOutput)
             {
                 LastError = $"Unexpected MoveNet output shape: [{string.Join(", ", output.Dimensions)}].";
                 return null;
@@ -100,9 +103,9 @@ internal sealed class ImagePosePipeline : IDisposable
             var landmarks = new List<PoseLandmark>(17);
             for (var i = 0; i < 17; i++)
             {
-                var y = output[0, 0, i, 0];
-                var x = output[0, 0, i, 1];
-                var confidence = output[0, 0, i, 2];
+                var y = ReadOutput(output, i, 0);
+                var x = ReadOutput(output, i, 1);
+                var confidence = ReadOutput(output, i, 2);
                 if (confidence < confidenceThreshold)
                     continue;
 
@@ -128,6 +131,11 @@ internal sealed class ImagePosePipeline : IDisposable
             return null;
         }
     }
+
+    private static float ReadOutput(Tensor<float> output, int landmarkIndex, int componentIndex) =>
+        output.Rank == 4
+            ? output[0, 0, landmarkIndex, componentIndex]
+            : output[0, landmarkIndex, componentIndex];
 
     private static LandmarkKind MirrorKind(LandmarkKind kind) => kind switch
     {
