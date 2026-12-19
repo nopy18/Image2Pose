@@ -14,6 +14,7 @@ internal sealed class MainWindow : Window, IDisposable
     private readonly BrioBridge brioBridge;
     private readonly string pluginConfigDirectory;
     private IReadOnlyList<IGameObject> brioActors = Array.Empty<IGameObject>();
+    private int selectedBrioActorIndex;
     private string brioStatus = "Not checked yet.";
     private string imagePath = string.Empty;
     private string status = "Choose a reference image to begin.";
@@ -56,7 +57,7 @@ internal sealed class MainWindow : Window, IDisposable
             try
             {
                 estimate = analysisTask.GetAwaiter().GetResult();
-                status = estimate is null ? pipeline.LastError : pipeline.LastError;
+                status = pipeline.LastError;
             }
             catch (Exception ex)
             {
@@ -85,6 +86,7 @@ internal sealed class MainWindow : Window, IDisposable
             if (brioBridge.TryGetActors(out var actors, out var error))
             {
                 brioActors = actors;
+                selectedBrioActorIndex = Math.Clamp(selectedBrioActorIndex, 0, Math.Max(0, brioActors.Count - 1));
                 brioStatus = $"Connected to Brio API v2. Found {brioActors.Count} Brio actor(s).";
             }
             else
@@ -94,6 +96,36 @@ internal sealed class MainWindow : Window, IDisposable
             }
         }
         ImGui.TextWrapped($"Brio: {brioStatus}");
+        if (brioActors.Count > 0)
+        {
+            var actorPreview = brioActors[selectedBrioActorIndex].Name.TextValue;
+            if (ImGui.BeginCombo("Brio actor", actorPreview))
+            {
+                for (var i = 0; i < brioActors.Count; i++)
+                {
+                    var selected = i == selectedBrioActorIndex;
+                    if (ImGui.Selectable(brioActors[i].Name.TextValue, selected))
+                        selectedBrioActorIndex = i;
+                    if (selected)
+                        ImGui.SetItemDefaultFocus();
+                }
+                ImGui.EndCombo();
+            }
+
+            if (ImGui.Button("Export selected actor pose JSON"))
+            {
+                if (brioBridge.TryGetPoseJson(brioActors[selectedBrioActorIndex], out var poseJson, out var error))
+                {
+                    var posePath = Path.Combine(pluginConfigDirectory, "brio-actor-pose.json");
+                    File.WriteAllText(posePath, poseJson);
+                    brioStatus = $"Exported actor pose JSON to {posePath}";
+                }
+                else
+                {
+                    brioStatus = error;
+                }
+            }
+        }
         ImGui.Separator();
         ImGui.TextWrapped($"Status: {status}");
         ImGui.Spacing();
