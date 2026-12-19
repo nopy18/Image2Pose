@@ -2,6 +2,6 @@
   "Name": "Image2Pose",
   "Author": "Image2Pose contributors",
   "Punchline": "Create FFXIV poses from local reference images.",
-  "Description": "Offline-first image-to-pose workbench for FFXIV. This development build currently validates local images; bundled pose inference, 3D reconstruction, and Brio handoff are not implemented yet.",
+  "Description": "Local 133-landmark DWPose recognition with image overlay, confidence filtering, and experimental humanoid Brio pose fitting. The first analysis downloads a verified model; subsequent analyses run offline.",
   "RepoUrl": "https://github.com/nopy18/Image2Pose"
 }

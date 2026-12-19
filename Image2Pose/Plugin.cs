@@ -14,6 +14,7 @@ public sealed class Plugin : IDalamudPlugin
 
     [PluginService] internal static IDalamudPluginInterface PluginInterface { get; private set; } = null!;
     [PluginService] internal static ICommandManager CommandManager { get; private set; } = null!;
+    [PluginService] internal static ITextureProvider TextureProvider { get; private set; } = null!;
     [PluginService] internal static IPluginLog Log { get; private set; } = null!;
 
     private readonly WindowSystem windowSystem = new("Image2Pose");
@@ -24,7 +25,7 @@ public sealed class Plugin : IDalamudPlugin
     public Plugin()
     {
         var brioBridge = new BrioBridge(PluginInterface);
-        mainWindow = new MainWindow(Log, brioBridge, PluginInterface.GetPluginConfigDirectory());
+        mainWindow = new MainWindow(Log, TextureProvider, brioBridge, PluginInterface.GetPluginConfigDirectory());
         windowSystem.AddWindow(mainWindow);
 
         CommandManager.AddHandler(CommandName, new CommandInfo(OnCommand)
