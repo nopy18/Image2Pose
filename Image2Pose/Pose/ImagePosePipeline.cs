@@ -92,7 +92,7 @@ internal sealed class ImagePosePipeline : IDisposable
                 : output.Rank == 3 && output.Dimensions[1] == 17 && output.Dimensions[2] == 3;
             if (!validOutput)
             {
-                LastError = $"Unexpected MoveNet output shape: [{string.Join(", ", output.Dimensions)}].";
+                LastError = $"Unexpected MoveNet output shape: [{string.Join(", ", output.Dimensions.ToArray())}].";
                 return null;
             }
 
