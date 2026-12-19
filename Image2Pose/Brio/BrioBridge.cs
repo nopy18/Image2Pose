@@ -7,6 +7,7 @@ namespace Image2Pose.Brio;
 
 // Cache labels while the actors are live, so rendering a combo never reads a despawned actor.
 internal sealed record BrioActor(IGameObject Target, string Label);
+internal enum BrioConnection { Failed, OutsideGPose, WaitingForActors, Ready }
 
 /// <summary>Brio IPC v2 and v3. Read the shared version endpoint on each operation, including after plugin reloads.</summary>
 internal sealed class BrioBridge(IDalamudPluginInterface pi, IClientState client)
@@ -40,11 +41,13 @@ internal sealed class BrioBridge(IDalamudPluginInterface pi, IClientState client
     }
 
     // Version checks also work before GPose. Only ask Brio for game objects during a session.
-    public IReadOnlyList<BrioActor> CheckConnection(out string status)
+    public IReadOnlyList<BrioActor> CheckConnection(out string status, out BrioConnection state)
     {
+        state = BrioConnection.Failed;
         if (!TryVersion(out var major, out var version, out status)) return [];
         if (!client.IsGPosing)
         {
+            state = BrioConnection.OutsideGPose;
             status = $"{version} connected. Enter GPose to list actors.";
             return [];
         }
@@ -55,7 +58,8 @@ internal sealed class BrioBridge(IDalamudPluginInterface pi, IClientState client
             var found = pi.GetIpcSubscriber<IGameObject[]?>(label).InvokeFunc();
             if (found is null)
             {
-                status = $"{version} connected. Brio has no active GPose session yet. Check again after GPose loads.";
+                state = BrioConnection.WaitingForActors;
+                status = $"{version} connected. Brio has no active GPose session yet.";
                 return [];
             }
 
@@ -67,9 +71,10 @@ internal sealed class BrioBridge(IDalamudPluginInterface pi, IClientState client
                 actors.Add(new(actor, string.IsNullOrWhiteSpace(name) ? $"Actor {actors.Count+1}" : name));
             }
 
+            state = actors.Count == 0 ? BrioConnection.WaitingForActors : BrioConnection.Ready;
             status = actors.Count == 0
-                ? $"{version} connected. No actors yet. Check again when the actors appear in Brio."
-                : $"{version} connected. Found {actors.Count} actor(s).";
+                ? $"{version} connected. No actors yet."
+                : $"{version} connected. Found {actors.Count} {(actors.Count == 1 ? "actor" : "actors")}.";
             return actors;
         }
         catch (Exception ex)
