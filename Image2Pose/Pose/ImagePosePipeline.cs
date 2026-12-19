@@ -1,8 +1,6 @@
 using Microsoft.ML.OnnxRuntime;
 using Microsoft.ML.OnnxRuntime.Tensors;
-using SixLabors.ImageSharp;
-using SixLabors.ImageSharp.PixelFormats;
-using SixLabors.ImageSharp.Processing;
+using StbImageSharp;
 using System.Security.Cryptography;
 
 namespace Image2Pose.Pose;
@@ -38,7 +36,8 @@ internal sealed class ImagePosePipeline : IDisposable
 
         try
         {
-            using var image = Image.Load<Rgb24>(path);
+            using var imageStream = File.OpenRead(path);
+            var image = ImageResult.FromStream(imageStream, ColorComponents.RedGreenBlueAlpha);
             if (image.Width < 64 || image.Height < 64)
             {
                 LastError = "Image is too small. Use an image at least 64 × 64 pixels.";
@@ -48,13 +47,9 @@ internal sealed class ImagePosePipeline : IDisposable
             var modelPath = await EnsureModelAsync(pluginConfigDirectory);
             EnsureSession(modelPath);
 
-            using var padded = image.Clone(ctx => ctx.Resize(new ResizeOptions
-            {
-                Size = new Size(InputSize, InputSize),
-                Mode = ResizeMode.Pad,
-                PadColor = Color.Black,
-                Position = AnchorPositionMode.Center
-            }));
+            var scale = Math.Min((float)InputSize / image.Width, (float)InputSize / image.Height);
+            var padX = (InputSize - image.Width * scale) / 2f;
+            var padY = (InputSize - image.Height * scale) / 2f;
 
             var inputName = session!.InputMetadata.Keys.First();
             var inputMetadata = session.InputMetadata[inputName];
@@ -69,18 +64,23 @@ internal sealed class ImagePosePipeline : IDisposable
             {
                 for (var x = 0; x < InputSize; x++)
                 {
-                    var pixel = padded[x, y];
+                    var sourceX = (x + 0.5f - padX) / scale - 0.5f;
+                    var sourceY = (y + 0.5f - padY) / scale - 0.5f;
+                    var red = SampleChannel(image, sourceX, sourceY, 0);
+                    var green = SampleChannel(image, sourceX, sourceY, 1);
+                    var blue = SampleChannel(image, sourceX, sourceY, 2);
+
                     if (channelsFirst)
                     {
-                        input[0, 0, y, x] = pixel.R;
-                        input[0, 1, y, x] = pixel.G;
-                        input[0, 2, y, x] = pixel.B;
+                        input[0, 0, y, x] = red;
+                        input[0, 1, y, x] = green;
+                        input[0, 2, y, x] = blue;
                     }
                     else
                     {
-                        input[0, y, x, 0] = pixel.R;
-                        input[0, y, x, 1] = pixel.G;
-                        input[0, y, x, 2] = pixel.B;
+                        input[0, y, x, 0] = red;
+                        input[0, y, x, 1] = green;
+                        input[0, y, x, 2] = blue;
                     }
                 }
             }
@@ -95,10 +95,6 @@ internal sealed class ImagePosePipeline : IDisposable
                 LastError = $"Unexpected MoveNet output shape: [{string.Join(", ", output.Dimensions.ToArray())}].";
                 return null;
             }
-
-            var scale = Math.Min((float)InputSize / image.Width, (float)InputSize / image.Height);
-            var padX = (InputSize - image.Width * scale) / 2f;
-            var padY = (InputSize - image.Height * scale) / 2f;
 
             var landmarks = new List<PoseLandmark>(17);
             for (var i = 0; i < 17; i++)
@@ -130,6 +126,24 @@ internal sealed class ImagePosePipeline : IDisposable
             LastError = $"Pose inference failed: {ex.Message}";
             return null;
         }
+    }
+
+    private static float SampleChannel(ImageResult image, float x, float y, int channel)
+    {
+        if (x < 0f || y < 0f || x > image.Width - 1 || y > image.Height - 1)
+            return 0f;
+
+        var x0 = (int)MathF.Floor(x);
+        var y0 = (int)MathF.Floor(y);
+        var x1 = Math.Min(x0 + 1, image.Width - 1);
+        var y1 = Math.Min(y0 + 1, image.Height - 1);
+        var fx = x - x0;
+        var fy = y - y0;
+
+        float Pixel(int px, int py) => image.Data[((py * image.Width + px) * 4) + channel];
+        var top = Pixel(x0, y0) + (Pixel(x1, y0) - Pixel(x0, y0)) * fx;
+        var bottom = Pixel(x0, y1) + (Pixel(x1, y1) - Pixel(x0, y1)) * fx;
+        return top + (bottom - top) * fy;
     }
 
     private static float ReadOutput(Tensor<float> output, int landmarkIndex, int componentIndex) =>
