@@ -3,7 +3,7 @@
     "Author": "Image2Pose contributors",
     "Name": "Image2Pose",
     "InternalName": "Image2Pose",
-    "AssemblyVersion": "0.2.0.0",
+    "AssemblyVersion": "0.2.1.0",
     "Description": "Analyze a reference photo locally, preview detected body and finger joints, and generate a GPose pose for Brio. Experimental 2.5D fitting. Requires Brio for pose application. The first analysis downloads a verified 134 MB model.",
     "ApplicableVersion": "any",
     "RepoUrl": "https://github.com/nopy18/Image2Pose",
@@ -21,10 +21,11 @@
       "image",
       "photography"
     ],
-    "LastUpdate": 1797658214,
-    "DownloadLinkInstall": "https://raw.githubusercontent.com/nopy18/Image2Pose/1e1411483a34e2a96bf9bd5c896747bccd2c3ab9/packages/0.2.0.0/Image2Pose.zip",
-    "DownloadLinkUpdate": "https://raw.githubusercontent.com/nopy18/Image2Pose/1e1411483a34e2a96bf9bd5c896747bccd2c3ab9/packages/0.2.0.0/Image2Pose.zip",
-    "DownloadLinkTesting": "https://raw.githubusercontent.com/nopy18/Image2Pose/1e1411483a34e2a96bf9bd5c896747bccd2c3ab9/packages/0.2.0.0/Image2Pose.zip",
-    "IsTestingExclusive": false
+    "LastUpdate": 1797659104,
+    "DownloadLinkInstall": "https://raw.githubusercontent.com/nopy18/Image2Pose/6cab02a3441d6203697d3bda2bd81b940888147b/packages/0.2.1.0/Image2Pose.zip",
+    "DownloadLinkUpdate": "https://raw.githubusercontent.com/nopy18/Image2Pose/6cab02a3441d6203697d3bda2bd81b940888147b/packages/0.2.1.0/Image2Pose.zip",
+    "DownloadLinkTesting": "https://raw.githubusercontent.com/nopy18/Image2Pose/6cab02a3441d6203697d3bda2bd81b940888147b/packages/0.2.1.0/Image2Pose.zip",
+    "IsTestingExclusive": false,
+    "Changelog": "Adds Brio API v3.0 support and retains v2. Use /image2pose to open or focus the window in GPose and /image2pose close to hide it. Check Brio connection also detects the version outside GPose. Leaving GPose clears actor selection and the in-memory undo pose."
   }
 ]
