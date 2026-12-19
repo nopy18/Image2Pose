@@ -56,19 +56,34 @@ internal sealed class ImagePosePipeline : IDisposable
                 Position = AnchorPositionMode.Center
             }));
 
-            var input = new DenseTensor<float>(new[] { 1, InputSize, InputSize, 3 });
+            var inputName = session!.InputMetadata.Keys.First();
+            var inputMetadata = session.InputMetadata[inputName];
+            var inputDimensions = inputMetadata.Dimensions;
+            var channelsFirst = inputDimensions.Length == 4 && inputDimensions[1] == 3;
+            var tensorShape = channelsFirst
+                ? new[] { 1, 3, InputSize, InputSize }
+                : new[] { 1, InputSize, InputSize, 3 };
+            var input = new DenseTensor<float>(tensorShape);
+
             for (var y = 0; y < InputSize; y++)
             {
                 for (var x = 0; x < InputSize; x++)
                 {
                     var pixel = padded[x, y];
-                    input[0, y, x, 0] = pixel.R;
-                    input[0, y, x, 1] = pixel.G;
-                    input[0, y, x, 2] = pixel.B;
+                    if (channelsFirst)
+                    {
+                        input[0, 0, y, x] = pixel.R;
+                        input[0, 1, y, x] = pixel.G;
+                        input[0, 2, y, x] = pixel.B;
+                    }
+                    else
+                    {
+                        input[0, y, x, 0] = pixel.R;
+                        input[0, y, x, 1] = pixel.G;
+                        input[0, y, x, 2] = pixel.B;
+                    }
                 }
             }
-
-            var inputName = session!.InputMetadata.Keys.First();
             using var results = session.Run(new[] { NamedOnnxValue.CreateFromTensor(inputName, input) });
             var output = results.First().AsTensor<float>();
 
@@ -147,6 +162,12 @@ internal sealed class ImagePosePipeline : IDisposable
         var input = session.InputMetadata.Values.First();
         if (input.ElementType != typeof(float) || input.Dimensions.Length != 4)
             throw new InvalidDataException("The installed MoveNet ONNX model has an unsupported input tensor.");
+
+        var dimensions = input.Dimensions;
+        if ((dimensions[1] > 0 && dimensions[1] != 3 && dimensions[1] != InputSize) ||
+            (dimensions[2] > 0 && dimensions[2] != InputSize) ||
+            (dimensions[3] > 0 && dimensions[3] != InputSize && dimensions[3] != 3))
+            throw new InvalidDataException($"Unexpected MoveNet input shape: [{string.Join(", ", dimensions)}].");
     }
 
     private static async Task<string> EnsureModelAsync(string pluginConfigDirectory)
