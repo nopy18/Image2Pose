@@ -37,7 +37,7 @@ internal sealed class ImagePosePipeline : IDisposable
         try
         {
             using var imageStream = File.OpenRead(path);
-            using var image = ImageResult.FromStream(imageStream, ColorComponents.RedGreenBlueAlpha);
+            var image = ImageResult.FromStream(imageStream, ColorComponents.RedGreenBlueAlpha);
             if (image.Width < 64 || image.Height < 64)
             {
                 LastError = "Image is too small. Use an image at least 64 × 64 pixels.";
