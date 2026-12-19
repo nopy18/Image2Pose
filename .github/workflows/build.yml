@@ -35,6 +35,11 @@ jobs:
         run: dotnet restore .\Image2Pose.sln
       - name: Build Release
         run: dotnet build .\Image2Pose.sln -c Release --no-restore
+      - name: Brio IPC and GPose window checks with simulated services
+        run: dotnet run --project tests/BrioSmoke -c Release
+      - name: Real-image and Brio retarget smoke tests
+        shell: pwsh
+        run: .\scripts\Test-Pose.ps1 -TestDirectory "$env:RUNNER_TEMP\image2pose-smoke"
       - name: Collect package and build diagnostics
         shell: pwsh
         run: |
@@ -53,7 +58,7 @@ jobs:
       - name: Upload release artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: Image2Pose-${{ github.ref_name }}
+          name: Image2Pose-${{ github.run_id }}-${{ github.run_attempt }}
           path: artifacts/*
           if-no-files-found: error
           retention-days: 30

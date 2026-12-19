@@ -5,237 +5,186 @@ using System.Security.Cryptography;
 
 namespace Image2Pose.Pose;
 
-/// <summary>
-/// Local MoveNet SinglePose Lightning inference. The ONNX model is downloaded once,
-/// hash-verified, cached under the plugin config directory, and then used offline.
-/// </summary>
+/// <summary>Local DWPose ONNX inference for a single, well-framed person.</summary>
 internal sealed class ImagePosePipeline : IDisposable
 {
-    private const int InputSize = 192;
-    private const string ModelFileName = "movenet-lightning-int8.onnx";
-    private const string ModelUrl = "https://huggingface.co/Xenova/movenet-singlepose-lightning/resolve/main/onnx/model_quantized.onnx";
-    private const string ModelSha256 = "5021097f4e9a4be612f2feb1d7d998f4a07b2ab3dbee0e8717e059c00315587f";
-
-    private static readonly HttpClient Http = new();
+    public const int InputWidth = 288;
+    public const int InputHeight = 384;
+    public const string ModelFileName = "dw-ll_ucoco_384.onnx";
+    public const string ModelUrl = "https://huggingface.co/yzd-v/DWPose/resolve/1a7144101628d69ee7a3768d1ee3a094070dc388/dw-ll_ucoco_384.onnx";
+    public const string ModelSha256 = "724f4ff2439ed61afb86fb8a1951ec39c6220682803b4a8bd4f598cd913b1843";
+    private static readonly HttpClient Http = new() { Timeout = TimeSpan.FromMinutes(10) };
+    private static readonly float[] Mean = [123.675f, 116.28f, 103.53f];
+    private static readonly float[] Std = [58.395f, 57.12f, 57.375f];
+    private readonly SemaphoreSlim gate = new(1);
     private InferenceSession? session;
-    private string? loadedModelPath;
+    private bool disposed;
 
-    public string LastError { get; private set; } = "";
-
-    public async Task<PoseEstimate?> AnalyseAsync(
-        string path,
-        float confidenceThreshold,
-        bool mirror,
-        string pluginConfigDirectory)
+    public async Task<PoseAnalysis> AnalyseAsync(string path, bool mirror, string configDirectory, CancellationToken cancellation = default)
     {
-        if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
-        {
-            LastError = "Image file not found. Enter a valid local image path.";
-            return null;
-        }
-
+        await gate.WaitAsync(cancellation);
         try
         {
-            using var imageStream = File.OpenRead(path);
-            var image = ImageResult.FromStream(imageStream, ColorComponents.RedGreenBlueAlpha);
-            if (image.Width < 64 || image.Height < 64)
+            ObjectDisposedException.ThrowIf(disposed, this);
+            if (!File.Exists(path)) throw new FileNotFoundException("Choose an existing local PNG, JPEG or BMP image.");
+            if (new FileInfo(path).Length > 64L * 1024 * 1024) throw new InvalidDataException("Image file exceeds 64 MB.");
+            using var stream = File.OpenRead(path);
+            var image = ImageResult.FromStream(stream, ColorComponents.RedGreenBlueAlpha);
+            if (image.Width < 64 || image.Height < 64 || (long)image.Width * image.Height > 40_000_000)
+                throw new InvalidDataException("Image must be at least 64 × 64 and no more than 40 megapixels.");
+            cancellation.ThrowIfCancellationRequested();
+
+            if (session is null)
             {
-                LastError = "Image is too small. Use an image at least 64 × 64 pixels.";
-                return null;
+                var modelPath = await EnsureModelAsync(configDirectory, cancellation);
+                using var options = new SessionOptions { GraphOptimizationLevel = GraphOptimizationLevel.ORT_ENABLE_ALL };
+                session = new InferenceSession(modelPath, options);
+            }
+            var landmarks = Infer(image, mirror, 0, 0, image.Width, image.Height, cancellation);
+            // Refine around the first pass's confident body/feet. This improves wide photos
+            // without guessing a second person or requiring a separate detector download.
+            var body = landmarks.Where(p => p.Index < 23 && p.IsUsable(.30f)).ToArray();
+            if (body.Length >= 8 && body.Count(p => p.Index is 5 or 6 or 11 or 12) >= 3)
+            {
+                var minX = body.Min(p => p.X) * image.Width;
+                var maxX = body.Max(p => p.X) * image.Width;
+                var minY = body.Min(p => p.Y) * image.Height;
+                var maxY = body.Max(p => p.Y) * image.Height;
+                var w = Math.Max(maxX - minX, image.Width * .15f);
+                var h = Math.Max(maxY - minY, image.Height * .15f);
+                var margin = Math.Max(w,h) * .12f;
+                var refined = Infer(image, mirror, (minX+maxX-w)/2-margin,
+                    (minY+maxY-h)/2-margin, w+2*margin, h+2*margin, cancellation);
+                float Quality(List<PoseLandmark> p) => p.Where(x => x.Index < 23)
+                    .Sum(x => x.IsUsable(.25f) ? x.Confidence : 0);
+                if (Quality(refined) >= Quality(landmarks) * .9f) landmarks = refined;
+            }
+            cancellation.ThrowIfCancellationRequested();
+            // Render the exact decoded pixels (not a second file decode with different EXIF handling).
+            var previewScale = Math.Min(1f, 1024f / Math.Max(image.Width, image.Height));
+            var pw = Math.Max(1, (int)MathF.Round(image.Width * previewScale));
+            var ph = Math.Max(1, (int)MathF.Round(image.Height * previewScale));
+            var preview = new byte[pw * ph * 4];
+            for (var y = 0; y < ph; y++)
+            for (var x = 0; x < pw; x++)
+            {
+                var sx = (x + .5f) * image.Width / pw - .5f;
+                if (mirror) sx = image.Width - 1 - sx;
+                var sy = (y + .5f) * image.Height / ph - .5f;
+                for (var c = 0; c < 4; c++)
+                    preview[(y * pw + x) * 4 + c] = (byte)Math.Clamp(Sample(image, sx, sy, c), 0, 255);
             }
 
-            var modelPath = await EnsureModelAsync(pluginConfigDirectory);
-            EnsureSession(modelPath);
-
-            var scale = Math.Min((float)InputSize / image.Width, (float)InputSize / image.Height);
-            var padX = (InputSize - image.Width * scale) / 2f;
-            var padY = (InputSize - image.Height * scale) / 2f;
-
-            var inputName = session!.InputMetadata.Keys.First();
-            var inputMetadata = session.InputMetadata[inputName];
-            var inputDimensions = inputMetadata.Dimensions;
-            var channelsFirst = inputDimensions.Length == 4 && inputDimensions[1] == 3;
-            var tensorShape = channelsFirst
-                ? new[] { 1, 3, InputSize, InputSize }
-                : new[] { 1, InputSize, InputSize, 3 };
-            var input = new DenseTensor<float>(tensorShape);
-
-            for (var y = 0; y < InputSize; y++)
-            {
-                for (var x = 0; x < InputSize; x++)
-                {
-                    var sourceX = (x + 0.5f - padX) / scale - 0.5f;
-                    var sourceY = (y + 0.5f - padY) / scale - 0.5f;
-                    var red = SampleChannel(image, sourceX, sourceY, 0);
-                    var green = SampleChannel(image, sourceX, sourceY, 1);
-                    var blue = SampleChannel(image, sourceX, sourceY, 2);
-
-                    if (channelsFirst)
-                    {
-                        input[0, 0, y, x] = red;
-                        input[0, 1, y, x] = green;
-                        input[0, 2, y, x] = blue;
-                    }
-                    else
-                    {
-                        input[0, y, x, 0] = red;
-                        input[0, y, x, 1] = green;
-                        input[0, y, x, 2] = blue;
-                    }
-                }
-            }
-            using var results = session.Run(new[] { NamedOnnxValue.CreateFromTensor(inputName, input) });
-            var output = results.First().AsTensor<float>();
-
-            var validOutput = output.Rank == 4
-                ? output.Dimensions[2] == 17 && output.Dimensions[3] == 3
-                : output.Rank == 3 && output.Dimensions[1] == 17 && output.Dimensions[2] == 3;
-            if (!validOutput)
-            {
-                LastError = $"Unexpected MoveNet output shape: [{string.Join(", ", output.Dimensions.ToArray())}].";
-                return null;
-            }
-
-            var landmarks = new List<PoseLandmark>(17);
-            for (var i = 0; i < 17; i++)
-            {
-                var y = ReadOutput(output, i, 0);
-                var x = ReadOutput(output, i, 1);
-                var confidence = ReadOutput(output, i, 2);
-                if (confidence < confidenceThreshold)
-                    continue;
-
-                var imageX = ((x * InputSize) - padX) / (image.Width * scale);
-                var imageY = ((y * InputSize) - padY) / (image.Height * scale);
-                var kind = (LandmarkKind)i;
-
-                if (mirror)
-                {
-                    imageX = 1f - imageX;
-                    kind = MirrorKind(kind);
-                }
-
-                landmarks.Add(new PoseLandmark(kind, imageX, imageY, 0f, confidence));
-            }
-
-            LastError = $"Detected {landmarks.Count}/17 body landmarks with MoveNet Lightning.";
-            return new PoseEstimate(landmarks, image.Width, image.Height);
+            return new(new(landmarks, image.Width, image.Height, mirror), preview, pw, ph);
         }
-        catch (Exception ex)
-        {
-            LastError = $"Pose inference failed: {ex.Message}";
-            return null;
-        }
+        finally { gate.Release(); }
     }
 
-    private static float SampleChannel(ImageResult image, float x, float y, int channel)
+    private List<PoseLandmark> Infer(ImageResult image, bool mirror, float bx, float by, float bw, float bh, CancellationToken cancellation)
     {
-        if (x < 0f || y < 0f || x > image.Width - 1 || y > image.Height - 1)
-            return 0f;
+        var scale = 1.25f * Math.Max(bw / InputWidth, bh / InputHeight);
+        var originX = bx + (bw - InputWidth * scale) / 2f;
+        var originY = by + (bh - InputHeight * scale) / 2f;
+        var input = new DenseTensor<float>([1, 3, InputHeight, InputWidth]);
+        for (var y = 0; y < InputHeight; y++)
+        for (var x = 0; x < InputWidth; x++)
+        {
+            var sx = originX + x * scale;
+            if (mirror) sx = image.Width - 1 - sx;
+            var sy = originY + y * scale;
+            for (var c = 0; c < 3; c++)
+                input[0,c,y,x] = (Sample(image, sx, sy, c) - Mean[c]) / Std[c];
+        }
+        cancellation.ThrowIfCancellationRequested();
+        using var output = session!.Run(new[] { NamedOnnxValue.CreateFromTensor("input", input) });
+        var xScores = output.Single(v => v.Name == "simcc_x").AsTensor<float>();
+        var yScores = output.Single(v => v.Name == "simcc_y").AsTensor<float>();
+        if (xScores.Rank != 3 || yScores.Rank != 3 ||
+            xScores.Dimensions[0] != 1 || yScores.Dimensions[0] != 1 ||
+            xScores.Dimensions[1] != WholeBody.Count || yScores.Dimensions[1] != WholeBody.Count ||
+            xScores.Dimensions[2] != InputWidth * 2 || yScores.Dimensions[2] != InputHeight * 2)
+            throw new InvalidDataException("Unexpected DWPose SimCC output dimensions.");
+        var landmarks = new List<PoseLandmark>(WholeBody.Count);
+        for (var i = 0; i < WholeBody.Count; i++)
+        {
+            var (x, sx) = Peak(xScores, i);
+            var (y, sy) = Peak(yScores, i);
+            var confidence = Math.Clamp(Math.Min(sx, sy), 0f, 1f);
+            landmarks.Add(new(i, (originX + x * .5f * scale) / image.Width,
+                (originY + y * .5f * scale) / image.Height, confidence));
+        }
+        return landmarks;
+    }
 
+    private static (float Index, float Score) Peak(Tensor<float> t, int joint)
+    {
+        var index = 0;
+        var maximum = float.NegativeInfinity;
+        for (var j = 0; j < t.Dimensions[2]; j++)
+        {
+            var v = t[0,joint,j];
+            if (float.IsFinite(v) && v > maximum) { maximum = v; index = j; }
+        }
+        // Estimate the peak between SimCC bins. A one-bin jump can noticeably change
+        // the angle of a short finger segment in a full-body image.
+        if (joint >= WholeBody.LeftHand && index > 0 && index + 1 < t.Dimensions[2])
+        {
+            var left = t[0,joint,index-1];
+            var right = t[0,joint,index+1];
+            var curvature = 2*maximum - left - right;
+            if (float.IsFinite(curvature) && curvature > 1e-6f && maximum > left && maximum > right)
+                return (index + Math.Clamp(.5f*(right-left)/curvature, -.5f, .5f), maximum);
+        }
+        return (index, float.IsFinite(maximum) ? maximum : 0f);
+    }
+
+    private static float Sample(ImageResult image, float x, float y, int channel)
+    {
         var x0 = (int)MathF.Floor(x);
         var y0 = (int)MathF.Floor(y);
-        var x1 = Math.Min(x0 + 1, image.Width - 1);
-        var y1 = Math.Min(y0 + 1, image.Height - 1);
         var fx = x - x0;
         var fy = y - y0;
-
-        float Pixel(int px, int py) => image.Data[((py * image.Width + px) * 4) + channel];
-        var top = Pixel(x0, y0) + (Pixel(x1, y0) - Pixel(x0, y0)) * fx;
-        var bottom = Pixel(x0, y1) + (Pixel(x1, y1) - Pixel(x0, y1)) * fx;
-        return top + (bottom - top) * fy;
+        float Pixel(int px, int py) => px >= 0 && px < image.Width && py >= 0 && py < image.Height
+            ? image.Data[(py * image.Width + px) * 4 + channel] : 0f;
+        var top = Pixel(x0,y0) * (1-fx) + Pixel(x0+1,y0) * fx;
+        var bottom = Pixel(x0,y0+1) * (1-fx) + Pixel(x0+1,y0+1) * fx;
+        return top * (1-fy) + bottom * fy;
     }
 
-    private static float ReadOutput(Tensor<float> output, int landmarkIndex, int componentIndex) =>
-        output.Rank == 4
-            ? output[0, 0, landmarkIndex, componentIndex]
-            : output[0, landmarkIndex, componentIndex];
-
-    private static LandmarkKind MirrorKind(LandmarkKind kind) => kind switch
+    private static async Task<string> EnsureModelAsync(string configDirectory, CancellationToken cancellation)
     {
-        LandmarkKind.LeftEye => LandmarkKind.RightEye,
-        LandmarkKind.RightEye => LandmarkKind.LeftEye,
-        LandmarkKind.LeftEar => LandmarkKind.RightEar,
-        LandmarkKind.RightEar => LandmarkKind.LeftEar,
-        LandmarkKind.LeftShoulder => LandmarkKind.RightShoulder,
-        LandmarkKind.RightShoulder => LandmarkKind.LeftShoulder,
-        LandmarkKind.LeftElbow => LandmarkKind.RightElbow,
-        LandmarkKind.RightElbow => LandmarkKind.LeftElbow,
-        LandmarkKind.LeftWrist => LandmarkKind.RightWrist,
-        LandmarkKind.RightWrist => LandmarkKind.LeftWrist,
-        LandmarkKind.LeftHip => LandmarkKind.RightHip,
-        LandmarkKind.RightHip => LandmarkKind.LeftHip,
-        LandmarkKind.LeftKnee => LandmarkKind.RightKnee,
-        LandmarkKind.RightKnee => LandmarkKind.LeftKnee,
-        LandmarkKind.LeftAnkle => LandmarkKind.RightAnkle,
-        LandmarkKind.RightAnkle => LandmarkKind.LeftAnkle,
-        _ => kind
-    };
-
-    private void EnsureSession(string modelPath)
-    {
-        if (session is not null && string.Equals(loadedModelPath, modelPath, StringComparison.OrdinalIgnoreCase))
-            return;
-
-        session?.Dispose();
-        session = new InferenceSession(modelPath);
-        loadedModelPath = modelPath;
-
-        var input = session.InputMetadata.Values.First();
-        if (input.ElementType != typeof(float) || input.Dimensions.Length != 4)
-            throw new InvalidDataException("The installed MoveNet ONNX model has an unsupported input tensor.");
-
-        var dimensions = input.Dimensions;
-        if ((dimensions[1] > 0 && dimensions[1] != 3 && dimensions[1] != InputSize) ||
-            (dimensions[2] > 0 && dimensions[2] != InputSize) ||
-            (dimensions[3] > 0 && dimensions[3] != InputSize && dimensions[3] != 3))
-            throw new InvalidDataException($"Unexpected MoveNet input shape: [{string.Join(", ", dimensions)}].");
-    }
-
-    private static async Task<string> EnsureModelAsync(string pluginConfigDirectory)
-    {
-        var modelDirectory = Path.Combine(pluginConfigDirectory, "models");
-        Directory.CreateDirectory(modelDirectory);
-        var modelPath = Path.Combine(modelDirectory, ModelFileName);
-
-        if (File.Exists(modelPath) && await HasExpectedHashAsync(modelPath))
-            return modelPath;
-
-        if (File.Exists(modelPath))
-            File.Delete(modelPath);
-
-        var temporaryPath = modelPath + ".download";
+        var directory = Path.Combine(configDirectory, "models");
+        Directory.CreateDirectory(directory);
+        var path = Path.Combine(directory, ModelFileName);
+        if (File.Exists(path) && await ValidHash(path, cancellation)) return path;
+        var temporary = path + "." + Guid.NewGuid().ToString("N") + ".download";
         try
         {
-            using var response = await Http.GetAsync(ModelUrl, HttpCompletionOption.ResponseHeadersRead);
+            using var response = await Http.GetAsync(ModelUrl, HttpCompletionOption.ResponseHeadersRead, cancellation);
             response.EnsureSuccessStatusCode();
-            await using (var source = await response.Content.ReadAsStreamAsync())
-            await using (var destination = File.Create(temporaryPath))
-                await source.CopyToAsync(destination);
-
-            if (!await HasExpectedHashAsync(temporaryPath))
-                throw new InvalidDataException("Downloaded pose model failed SHA-256 verification.");
-
-            File.Move(temporaryPath, modelPath, true);
-            return modelPath;
+            await using (var source = await response.Content.ReadAsStreamAsync(cancellation))
+            await using (var destination = File.Create(temporary))
+                await source.CopyToAsync(destination, cancellation);
+            if (!await ValidHash(temporary, cancellation))
+                throw new InvalidDataException("DWPose model failed SHA-256 verification.");
+            File.Move(temporary, path, true);
+            return path;
         }
-        finally
-        {
-            if (File.Exists(temporaryPath))
-                File.Delete(temporaryPath);
-        }
+        finally { if (File.Exists(temporary)) File.Delete(temporary); }
     }
 
-    private static async Task<bool> HasExpectedHashAsync(string path)
+    private static async Task<bool> ValidHash(string path, CancellationToken cancellation)
     {
-        await using var stream = File.OpenRead(path);
-        var hash = await SHA256.HashDataAsync(stream);
+        await using var file = File.OpenRead(path);
+        var hash = await SHA256.HashDataAsync(file, cancellation);
         return Convert.ToHexString(hash).Equals(ModelSha256, StringComparison.OrdinalIgnoreCase);
     }
 
     public void Dispose()
     {
-        session?.Dispose();
-        session = null;
+        // ONNX Run is synchronous, so wait for any in-flight inference before disposing its session.
+        gate.Wait();
+        try { disposed = true; session?.Dispose(); session = null; }
+        finally { gate.Release(); }
     }
 }

@@ -34,4 +34,4 @@ Copy-Item $package.FullName (Join-Path $artifactDir 'Image2Pose-latest.zip')
 Copy-Item $dll.FullName (Join-Path $artifactDir 'Image2Pose.dll')
 Write-Host 'Build and packaging completed.' -ForegroundColor Green
 Get-ChildItem $artifactDir | Select-Object Name, Length | Format-Table
-Write-Warning 'Development scaffold only: inference, reconstruction, Brio handoff, and in-game tests are not complete.'
+Write-Warning 'Experimental 2.5D pose fitting. Real-image smoke tests are separate; live FFXIV/Brio validation is still required.'
