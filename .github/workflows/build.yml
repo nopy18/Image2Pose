@@ -25,7 +25,7 @@ jobs:
       - name: Restore
         run: dotnet restore .\Image2Pose.sln
       - name: Build Release
-        run: dotnet build .\Image2Pose.sln -c Release --no-restore -p:Platform=x64
+        run: dotnet build .\Image2Pose.sln -c Release --no-restore
       - name: Collect package and build diagnostics
         shell: pwsh
         run: |
@@ -34,7 +34,7 @@ jobs:
           $artifact = Join-Path $env:GITHUB_WORKSPACE 'artifacts'
           New-Item -ItemType Directory -Force -Path $artifact | Out-Null
           $zips = Get-ChildItem $root -Recurse -File -Filter 'latest.zip' | Where-Object { $_.FullName -match '[\\/]Release[\\/]' }
-          if (-not $zips) { throw 'DalamudPackager did not produce latest.zip. Inspect build logs and SDK targets.' }
+          if (-not $zips) { throw 'DalamudPackager did not produce latest.zip. Inspect build logs and confirm packaging is enabled.' }
           $package = $zips | Sort-Object LastWriteTime -Descending | Select-Object -First 1
           Copy-Item $package.FullName (Join-Path $artifact 'Image2Pose-latest.zip') -Force
           $dll = Get-ChildItem $root -Recurse -File -Filter 'Image2Pose.dll' | Where-Object { $_.FullName -match '[\\/]Release[\\/]' } | Select-Object -First 1
