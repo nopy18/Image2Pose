@@ -5,7 +5,7 @@
 - Windows 10/11 x64 and .NET 10 SDK
 - Internet access for NuGet restore and the first model download
 - Dalamud API 15-compatible development libraries
-- Brio API v2 in GPose for live integration testing
+- Brio API v2 or v3 in GPose for live integration testing
 
 The SDK is pinned through `global.json` and `Dalamud.NET.Sdk/15.0.0`. End users do not need a separate SDK or Python installation.
 
@@ -34,10 +34,14 @@ The runner writes `landmarks.json` and `preview.rgba` in the supplied config dir
 
 The script restores/builds the solution and collects the DalamudPackager `latest.zip` and DLL into `artifacts/`. CI runs both the Windows build and real-image/JSON smoke checks before uploading the package.
 
-## Before broader release: GPose acceptance test
+## Brio and GPose regression checks
+
+After building Release, run `dotnet run --project tests/BrioSmoke -c Release`. The runner loads the compiled plugin with simulated Dalamud services and tests the bridge against v2 and v3 IPC call signatures. It covers GPose entry/exit, window visibility and focus, the close command, actor enumeration, pose JSON argument order, actor removal and unsupported providers. These headless checks cannot validate live game rendering or Brio's visual result.
+
+## GPose acceptance test
 
 1. Extract the plugin package and load the DLL in a clean API 15-compatible Dalamud installation.
-2. Enable Brio, enter GPose and analyze a single-person full-body reference with clearly visible fingers. Confirm overlays and mirror mode align with the image.
+2. Enable Brio. Before GPose, run `/image2pose` and check the detected Brio version. Enter GPose and check that the window remains available with a list of actors. Close and reopen it using the command during GPose. Confirm the overlay aligns with a full-body reference and check mirror mode.
 3. Select a frozen neutral humanoid actor. Generate and export a pose; verify the actor is unchanged before applying.
 4. Apply with explicit confirmation. Check body orientation, wrist/foot rotation, finger bones, proportions and any race-specific issues. Ensure omitted facial/expression and equipment bones are not individually overwritten.
 5. Verify restore via Brio and the saved backup. Repeat with low-quality images, hidden hands, and a non-humanoid actor (expected rejection).

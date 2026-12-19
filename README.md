@@ -12,19 +12,25 @@ https://raw.githubusercontent.com/nopy18/Image2Pose/dalamud/repo.json
 
 Open `/xlplugins`, search for **Image2Pose**, and choose **Install**. Run `/image2pose` to open it. If you previously loaded the DLL as a development plugin, disable that copy before installing. Brio is required for actor posing. The first analysis downloads a verified 134 MB model. GPose application is experimental.
 
-This branch serves the Dalamud feed. The [Windows build and real-image checks](https://github.com/nopy18/Image2Pose/actions/runs/50449084823) passed for [the source revision](https://github.com/nopy18/Image2Pose/tree/f9a1f5bd077e83e829109c3c6737ebdbe04d10d2). The install ZIP contains the runtime files from that build and dependency notices. It omits development symbols and link libraries. Keep this feed URL for future updates.
+This branch serves the Dalamud feed. The [Windows build, simulated GPose and Brio checks, and image tests](https://github.com/nopy18/Image2Pose/actions/runs/50450430530) passed for [the source revision](https://github.com/nopy18/Image2Pose/tree/0cec27e436e42e3ff8a53a810691c59773468437). The install ZIP contains the runtime files from that build and dependency notices. It omits development symbols and link libraries. Keep this feed URL for future updates.
 
-## v0.2.0 development preview
+## v0.2.1 GPose and Brio update
+
+Open or focus the plugin with `/image2pose` before or during GPose. It stays visible in GPose when the normal HUD is hidden. Close it with the window's X or `/image2pose close` for screenshots. Outside GPose the usual HUD behavior applies.
+
+**Check Brio connection** shows the detected IPC version even outside GPose. During GPose it also lists actors. If the list is empty while Brio loads, click the button again after your actor appears. Leaving GPose clears actor selection, generated pose and in-memory undo state. The reference image and on-disk backup remain available.
+
+## Features
 
 - **Whole-body local inference:** DWPose (COCO-WholeBody, 133 points: 17 body, 6 feet, 68 face, 21 per hand) via bundled ONNX Runtime. A two-pass single-person crop refinement improves framing.
 - **Model:** the first analysis downloads the pinned 134 MB Apache-2.0 ONNX model, verifies SHA-256, and caches it under the plugin's config directory. Images never leave the PC. Subsequent analyses run offline.
 - **Landmark overlay:** the exact decoded source pixels are displayed with body/foot and left/right hand connections, optional face points, adjustable score threshold, hand close-ups, and joint-name/score tooltips. Mirroring applies to the model input and displayed pixels consistently.
-- **Brio fitting:** the plugin reads the selected actor's actual Brio API v2 pose JSON, derives normalized model-space quaternion rotations for pelvis, spine, neck/head, arm, leg, wrist/foot and individual finger bones, and retains target segment lengths and scale. Only supported mapped bones are included in the generated .pose data. A preview/export, explicit apply confirmation, changed-baseline check and pre-apply backup are provided.
+- **Brio fitting:** the plugin reads the selected actor's Brio API v2 or v3 pose JSON, derives normalized model-space quaternion rotations for pelvis, spine, neck/head, arm, leg, wrist/foot and individual finger bones, and retains target segment lengths and scale. Only supported mapped bones are included in the generated .pose data. A preview/export, explicit apply confirmation, changed-baseline check and pre-apply backup are provided.
 - **Scope:** single-person, 2.5D fitting from visible 2D landmark directions, not a true 3D pose reconstruction. Unobservable depth and axial twist are approximately retained from the selected actor; face points are visualized, not mapped into individual facial expression bones. Low-score joints, coincident points, missing bones and inconsistent hand/wrist estimates are skipped. Clothing, tails, ears and weapon details are not synthesized.
 
 ## Use
 
-1. Load Image2Pose in an API 15-compatible Dalamud installation and enable Brio (IPC API v2).
+1. Load Image2Pose in an API 15-compatible Dalamud installation and enable Brio (IPC API v2 or v3).
 2. Enter GPose, open `/image2pose`, enter the full local PNG/JPEG path, and choose **Analyse image**. Use an image of a single, clearly framed person from head to toe, with visible hands and feet.
 3. Inspect the overlay and hand close-ups. Adjust the landmark threshold until only reliable joints remain. Mirror the image and re-analyse if needed.
 4. Freeze the target humanoid actor in a neutral T- or A-pose using Brio. Select **Check Brio connection**, choose the actor, and set the view yaw if the reference is not frontal. Finger fitting is optional.
@@ -51,6 +57,8 @@ See [BUILDING.md](BUILDING.md) for more. End users do not need to install .NET S
 
 - [DWPose model](https://huggingface.co/yzd-v/DWPose/blob/1a7144101628d69ee7a3768d1ee3a094070dc388/dw-ll_ucoco_384.onnx)
 - [DWPose ONNX preprocessing and decoding](https://github.com/IDEA-Research/DWPose/blob/3dca5db79d9f9ffdd378753ddf6ec66535aace88/ControlNet-v1-1-nightly/annotator/dwpose/onnxpose.py)
+- [Brio IPC v3 actor endpoints](https://github.com/Etheirys/Brio.API/blob/85489a6d36637237330911ad6e25fdca05be4a24/Brio.API/IPC/Actor.cs)
+- [Brio IPC v3 pose endpoints](https://github.com/Etheirys/Brio.API/blob/85489a6d36637237330911ad6e25fdca05be4a24/Brio.API/IPC/Posing.cs)
 - [Brio IPC v2 API](https://github.com/Etheirys/Brio/blob/15e15fda5cd67a267aa33a9b3d4d2c53d80ea1a9/BrioAPI_V2.cs)
 - [Brio pose schema](https://github.com/Etheirys/Brio/blob/15e15fda5cd67a267aa33a9b3d4d2c53d80ea1a9/Brio/Files/PoseFile.cs)
 - [ONNX Runtime 1.32.0](https://www.nuget.org/packages/Microsoft.ML.OnnxRuntime/1.32.0)
