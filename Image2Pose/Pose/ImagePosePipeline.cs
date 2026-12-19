@@ -1,17 +1,34 @@
+using Microsoft.ML.OnnxRuntime;
+using Microsoft.ML.OnnxRuntime.Tensors;
 using SixLabors.ImageSharp;
 using SixLabors.ImageSharp.PixelFormats;
+using SixLabors.ImageSharp.Processing;
+using System.Security.Cryptography;
 
 namespace Image2Pose.Pose;
 
 /// <summary>
-/// Image decoding/validation boundary. The actual pose model is deliberately injected later;
-/// no model weights or inference runtime are bundled in this starter milestone.
+/// Local MoveNet SinglePose Lightning inference. The ONNX model is downloaded once,
+/// hash-verified, cached under the plugin config directory, and then used offline.
 /// </summary>
-internal sealed class ImagePosePipeline
+internal sealed class ImagePosePipeline : IDisposable
 {
+    private const int InputSize = 192;
+    private const string ModelFileName = "movenet-lightning-int8.onnx";
+    private const string ModelUrl = "https://huggingface.co/Xenova/movenet-singlepose-lightning/resolve/main/onnx/model_quantized.onnx";
+    private const string ModelSha256 = "5021097f4e9a4be612f2feb1d7d998f4a07b2ab3dbee0e8717e059c00315587f";
+
+    private static readonly HttpClient Http = new();
+    private InferenceSession? session;
+    private string? loadedModelPath;
+
     public string LastError { get; private set; } = "";
 
-    public PoseEstimate? Analyse(string path, float confidenceThreshold, bool mirror)
+    public async Task<PoseEstimate?> AnalyseAsync(
+        string path,
+        float confidenceThreshold,
+        bool mirror,
+        string pluginConfigDirectory)
     {
         if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
         {
@@ -19,14 +36,163 @@ internal sealed class ImagePosePipeline
             return null;
         }
 
-        using var image = Image.Load<Rgba32>(path);
-        if (image.Width < 64 || image.Height < 64)
+        try
         {
-            LastError = "Image is too small. Use an image at least 64 × 64 pixels.";
+            using var image = Image.Load<Rgb24>(path);
+            if (image.Width < 64 || image.Height < 64)
+            {
+                LastError = "Image is too small. Use an image at least 64 × 64 pixels.";
+                return null;
+            }
+
+            var modelPath = await EnsureModelAsync(pluginConfigDirectory);
+            EnsureSession(modelPath);
+
+            using var padded = image.Clone(ctx => ctx.Resize(new ResizeOptions
+            {
+                Size = new Size(InputSize, InputSize),
+                Mode = ResizeMode.Pad,
+                PadColor = Color.Black,
+                Position = AnchorPositionMode.Center
+            }));
+
+            var input = new DenseTensor<float>(new[] { 1, InputSize, InputSize, 3 });
+            for (var y = 0; y < InputSize; y++)
+            {
+                for (var x = 0; x < InputSize; x++)
+                {
+                    var pixel = padded[x, y];
+                    input[0, y, x, 0] = pixel.R;
+                    input[0, y, x, 1] = pixel.G;
+                    input[0, y, x, 2] = pixel.B;
+                }
+            }
+
+            var inputName = session!.InputMetadata.Keys.First();
+            using var results = session.Run(new[] { NamedOnnxValue.CreateFromTensor(inputName, input) });
+            var output = results.First().AsTensor<float>();
+
+            if (output.Rank != 4 || output.Dimensions[2] != 17 || output.Dimensions[3] != 3)
+            {
+                LastError = $"Unexpected MoveNet output shape: [{string.Join(", ", output.Dimensions)}].";
+                return null;
+            }
+
+            var scale = Math.Min((float)InputSize / image.Width, (float)InputSize / image.Height);
+            var padX = (InputSize - image.Width * scale) / 2f;
+            var padY = (InputSize - image.Height * scale) / 2f;
+
+            var landmarks = new List<PoseLandmark>(17);
+            for (var i = 0; i < 17; i++)
+            {
+                var y = output[0, 0, i, 0];
+                var x = output[0, 0, i, 1];
+                var confidence = output[0, 0, i, 2];
+                if (confidence < confidenceThreshold)
+                    continue;
+
+                var imageX = ((x * InputSize) - padX) / (image.Width * scale);
+                var imageY = ((y * InputSize) - padY) / (image.Height * scale);
+                var kind = (LandmarkKind)i;
+
+                if (mirror)
+                {
+                    imageX = 1f - imageX;
+                    kind = MirrorKind(kind);
+                }
+
+                landmarks.Add(new PoseLandmark(kind, imageX, imageY, 0f, confidence));
+            }
+
+            LastError = $"Detected {landmarks.Count}/17 body landmarks with MoveNet Lightning.";
+            return new PoseEstimate(landmarks, image.Width, image.Height);
+        }
+        catch (Exception ex)
+        {
+            LastError = $"Pose inference failed: {ex.Message}";
             return null;
         }
+    }
 
-        LastError = $"Decoded {image.Width} × {image.Height}. No inference model is installed in this build.";
-        return new PoseEstimate(Array.Empty<PoseLandmark>(), image.Width, image.Height);
+    private static LandmarkKind MirrorKind(LandmarkKind kind) => kind switch
+    {
+        LandmarkKind.LeftEye => LandmarkKind.RightEye,
+        LandmarkKind.RightEye => LandmarkKind.LeftEye,
+        LandmarkKind.LeftEar => LandmarkKind.RightEar,
+        LandmarkKind.RightEar => LandmarkKind.LeftEar,
+        LandmarkKind.LeftShoulder => LandmarkKind.RightShoulder,
+        LandmarkKind.RightShoulder => LandmarkKind.LeftShoulder,
+        LandmarkKind.LeftElbow => LandmarkKind.RightElbow,
+        LandmarkKind.RightElbow => LandmarkKind.LeftElbow,
+        LandmarkKind.LeftWrist => LandmarkKind.RightWrist,
+        LandmarkKind.RightWrist => LandmarkKind.LeftWrist,
+        LandmarkKind.LeftHip => LandmarkKind.RightHip,
+        LandmarkKind.RightHip => LandmarkKind.LeftHip,
+        LandmarkKind.LeftKnee => LandmarkKind.RightKnee,
+        LandmarkKind.RightKnee => LandmarkKind.LeftKnee,
+        LandmarkKind.LeftAnkle => LandmarkKind.RightAnkle,
+        LandmarkKind.RightAnkle => LandmarkKind.LeftAnkle,
+        _ => kind
+    };
+
+    private void EnsureSession(string modelPath)
+    {
+        if (session is not null && string.Equals(loadedModelPath, modelPath, StringComparison.OrdinalIgnoreCase))
+            return;
+
+        session?.Dispose();
+        session = new InferenceSession(modelPath);
+        loadedModelPath = modelPath;
+
+        var input = session.InputMetadata.Values.First();
+        if (input.ElementType != typeof(float) || input.Dimensions.Length != 4)
+            throw new InvalidDataException("The installed MoveNet ONNX model has an unsupported input tensor.");
+    }
+
+    private static async Task<string> EnsureModelAsync(string pluginConfigDirectory)
+    {
+        var modelDirectory = Path.Combine(pluginConfigDirectory, "models");
+        Directory.CreateDirectory(modelDirectory);
+        var modelPath = Path.Combine(modelDirectory, ModelFileName);
+
+        if (File.Exists(modelPath) && await HasExpectedHashAsync(modelPath))
+            return modelPath;
+
+        if (File.Exists(modelPath))
+            File.Delete(modelPath);
+
+        var temporaryPath = modelPath + ".download";
+        try
+        {
+            using var response = await Http.GetAsync(ModelUrl, HttpCompletionOption.ResponseHeadersRead);
+            response.EnsureSuccessStatusCode();
+            await using (var source = await response.Content.ReadAsStreamAsync())
+            await using (var destination = File.Create(temporaryPath))
+                await source.CopyToAsync(destination);
+
+            if (!await HasExpectedHashAsync(temporaryPath))
+                throw new InvalidDataException("Downloaded pose model failed SHA-256 verification.");
+
+            File.Move(temporaryPath, modelPath, true);
+            return modelPath;
+        }
+        finally
+        {
+            if (File.Exists(temporaryPath))
+                File.Delete(temporaryPath);
+        }
+    }
+
+    private static async Task<bool> HasExpectedHashAsync(string path)
+    {
+        await using var stream = File.OpenRead(path);
+        var hash = await SHA256.HashDataAsync(stream);
+        return Convert.ToHexString(hash).Equals(ModelSha256, StringComparison.OrdinalIgnoreCase);
+    }
+
+    public void Dispose()
+    {
+        session?.Dispose();
+        session = null;
     }
 }
