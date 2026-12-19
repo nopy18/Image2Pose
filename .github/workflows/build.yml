@@ -1,0 +1,50 @@
+name: Build Image2Pose
+
+on:
+  push:
+    branches: [ main, master ]
+    tags: [ "v*" ]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Install .NET 10 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - name: Show SDK
+        run: dotnet --info
+      - name: Restore
+        run: dotnet restore .\Image2Pose.sln
+      - name: Build Release
+        run: dotnet build .\Image2Pose.sln -c Release --no-restore -p:Platform=x64
+      - name: Collect package and build diagnostics
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = Join-Path $env:GITHUB_WORKSPACE 'Image2Pose'
+          $artifact = Join-Path $env:GITHUB_WORKSPACE 'artifacts'
+          New-Item -ItemType Directory -Force -Path $artifact | Out-Null
+          $zips = Get-ChildItem $root -Recurse -File -Filter 'latest.zip' | Where-Object { $_.FullName -match '[\\/]Release[\\/]' }
+          if (-not $zips) { throw 'DalamudPackager did not produce latest.zip. Inspect build logs and SDK targets.' }
+          $package = $zips | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+          Copy-Item $package.FullName (Join-Path $artifact 'Image2Pose-latest.zip') -Force
+          $dll = Get-ChildItem $root -Recurse -File -Filter 'Image2Pose.dll' | Where-Object { $_.FullName -match '[\\/]Release[\\/]' } | Select-Object -First 1
+          if (-not $dll) { throw 'Image2Pose.dll was not found in Release output.' }
+          Copy-Item $dll.FullName (Join-Path $artifact 'Image2Pose.dll') -Force
+          Get-ChildItem $artifact | Format-Table Name, Length
+      - name: Upload release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: Image2Pose-${{ github.ref_name }}
+          path: artifacts/*
+          if-no-files-found: error
+          retention-days: 30
