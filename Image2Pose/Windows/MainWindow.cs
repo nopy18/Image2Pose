@@ -72,7 +72,12 @@ internal sealed class MainWindow : Window, IDisposable
         if (ImGui.Button("Export debug landmarks"))
         {
             if (estimate is null) status = "Analyse an image first.";
-            else status = "No landmarks to export until the bundled inference model is integrated.";
+            else
+            {
+                var exportPath = Path.Combine(pluginConfigDirectory, "last-landmarks.json");
+                File.WriteAllText(exportPath, System.Text.Json.JsonSerializer.Serialize(estimate, new System.Text.Json.JsonSerializerOptions { WriteIndented = true }));
+                status = $"Exported {estimate.Landmarks.Count} landmarks to {exportPath}";
+            }
         }
         ImGui.Separator();
         if (ImGui.Button("Check Brio connection"))
@@ -92,8 +97,10 @@ internal sealed class MainWindow : Window, IDisposable
         ImGui.Separator();
         ImGui.TextWrapped($"Status: {status}");
         ImGui.Spacing();
+        if (estimate is not null)
+            ImGui.Text($"Current estimate: {estimate.Landmarks.Count} landmarks from {estimate.ImageWidth} × {estimate.ImageHeight} image.");
         ImGui.Text("Pipeline status");
-        ImGui.BulletText("Image selection and validation: starter implementation");
+        ImGui.BulletText("Image selection and validation: local file path");
         ImGui.BulletText("2D body landmark inference: MoveNet Lightning ONNX (17 body joints)");
         ImGui.BulletText("3D skeleton fitting / finger articulation: pending (MoveNet is 2D and has no finger joints)");
         ImGui.BulletText("Brio IPC v2 connection and pose-import bridge: implemented; bone mapping pending");
