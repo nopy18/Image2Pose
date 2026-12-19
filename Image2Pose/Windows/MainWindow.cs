@@ -1,4 +1,6 @@
 using Dalamud.Interface.Windowing;
+using Dalamud.Interface.ImGuiFileDialog;
+using Dalamud.Interface.ImGuiNotification;
 using Dalamud.Plugin.Services;
 using Dalamud.Bindings.ImGui;
 using Dalamud.Interface.Textures;
@@ -15,17 +17,24 @@ internal sealed class MainWindow : Window, IDisposable
 {
     private readonly IPluginLog log;
     private readonly ITextureProvider textures;
+    private readonly INotificationManager notifications;
+    private readonly FileDialogManager imageDialog = new();
+    private string? firstFolder = Environment.GetFolderPath(Environment.SpecialFolder.MyPictures);
     private readonly ImagePosePipeline pipeline = new();
     private readonly CancellationTokenSource lifetime = new();
     private readonly BrioBridge brio;
     private readonly string configDir;
     private IReadOnlyList<BrioActor> actors = [];
-    private bool refreshActors;
+    private const int MaxActorRetries = 5;
+    private long? nextActorCheck;
+    private int retriesLeft;
+    private int manualChecks;
     private int selectedActor;
-    private string brioStatus = "Enter GPose and check Brio connection.";
+    private string connectionStatus = "";
+    private string brioStatus = "";
     private string imagePath = "";
     private string analysedPath = "";
-    private string status = "Choose a reference image.";
+    private string status = "Import a full-body photo of one person to start analysis.";
     private Task<PoseAnalysis>? task;
     private PoseEstimate? estimate;
     private IDalamudTextureWrap? preview;
@@ -40,11 +49,12 @@ internal sealed class MainWindow : Window, IDisposable
     private IGameObject? undoActor;
     private string? undoJson;
 
-    public MainWindow(IPluginLog log, ITextureProvider textures, BrioBridge brio, string configDir)
+    public MainWindow(IPluginLog log, ITextureProvider textures, INotificationManager notifications, BrioBridge brio, string configDir)
         : base("Image2Pose###Image2Pose")
     {
         this.log = log;
         this.textures = textures;
+        this.notifications = notifications;
         this.brio = brio;
         this.configDir = configDir;
         Size = new Vector2(680, 860);
@@ -59,33 +69,124 @@ internal sealed class MainWindow : Window, IDisposable
         selectedActor = 0;
         undoActor = null;
         undoJson = null;
-        refreshActors = active;
-        brioStatus = active ? "Waiting for Brio actors..." : "Check Brio here or enter GPose to select an actor.";
+        nextActorCheck = active ? Environment.TickCount64 : null;
+        retriesLeft = active ? MaxActorRetries : 0;
+        brioStatus = "";
+        connectionStatus = active ? "Waiting for Brio actors..." : "Check Brio here or enter GPose to select an actor.";
     }
+
+    private void CheckBrio(bool manual, long now)
+    {
+        if (!manual && (nextActorCheck is null || now < nextActorCheck)) return;
+        if (manual) retriesLeft = MaxActorRetries;
+        nextActorCheck = null;
+        var previous = actors.Count > 0 ? actors[selectedActor].Target : null;
+        actors = brio.CheckConnection(out var message, out var state);
+        selectedActor = 0;
+        for (var i = 0; i < actors.Count; i++)
+            if (ReferenceEquals(actors[i].Target, previous)) selectedActor = i;
+        if (actors.Count == 0 || !ReferenceEquals(actors[selectedActor].Target, previous))
+        {
+            Invalidate();
+            brioStatus = "";
+        }
+        if (state == BrioConnection.WaitingForActors)
+        {
+            if (retriesLeft > 0)
+            {
+                retriesLeft--;
+                nextActorCheck = now + 1000;
+                message += " Retrying in 1 second.";
+            }
+            else message += " Check again when the actor appears in Brio.";
+        }
+
+        var label = manual ? $"Check #{++manualChecks}" : "Auto check";
+        connectionStatus = $"{label} ({DateTime.Now:HH:mm:ss})  {message}";
+        if (!manual) return;
+        log.Information("{Result}", connectionStatus);
+        notifications.AddNotification(new Notification
+        {
+            Title = $"Image2Pose - Brio check #{manualChecks}",
+            Content = message,
+            Type = state switch
+            {
+                BrioConnection.Failed => NotificationType.Error,
+                BrioConnection.WaitingForActors => NotificationType.Info,
+                _ => NotificationType.Success
+            },
+            InitialDuration = TimeSpan.FromSeconds(4)
+        });
+    }
+
+    private void ClearAnalysis()
+    {
+        Invalidate();
+        brioStatus = "";
+        estimate = null;
+        preview?.Dispose();
+        preview = null;
+        analysedPath = "";
+        status = "Choose Analyse image to update the overlay.";
+    }
+
+    private void StartAnalysis()
+    {
+        if (task is not null) return;
+        ClearAnalysis();
+        var path = imagePath.Trim().Trim('"');
+        if (path.Length == 0)
+        {
+            status = "Import an image or paste its file path first.";
+            return;
+        }
+        analysedPath = path;
+        var flip = mirror;
+        status = "Analysing locally. First use downloads the verified 134 MB model. Later runs are offline.";
+        task = Task.Run(() => pipeline.AnalyseAsync(path, flip, configDir, lifetime.Token));
+    }
+
+    private void OnImageSelected(bool accepted, List<string> paths)
+    {
+        if (!accepted || paths.Count != 1 || string.IsNullOrWhiteSpace(paths[0]) || task is not null) return;
+        imagePath = paths[0];
+        StartAnalysis();
+    }
+
+    public override void OnClose() => imageDialog.Reset();
 
     public override void Draw()
     {
         PollAnalysis();
-        ImGui.TextWrapped("Local whole-body recognition • 133 landmarks • Brio GPose");
+        CheckBrio(ImGui.Button("Check Brio connection"), Environment.TickCount64);
+        ImGui.TextWrapped(connectionStatus);
         ImGui.Separator();
-        ImGui.Text("Reference image (one person, ideally head to toe)");
-        ImGui.SetNextItemWidth(-1);
-        if (ImGui.InputText("##path",ref imagePath,2048)) Invalidate();
-        if (ImGui.Checkbox("Mirror image",ref mirror)) Invalidate();
+        ImGui.BeginDisabled(task is not null);
+        var import = ImGui.Button("Import image...");
         ImGui.SameLine();
-        if (ImGui.Button("Analyse image") && task is null)
+        ImGui.TextDisabled("PNG, JPG, JPEG or BMP");
+        ImGui.SetNextItemWidth(-1);
+        if (ImGui.InputTextWithHint("##path", "Or paste a local file path", ref imagePath, 32768)) ClearAnalysis();
+        if (ImGui.Checkbox("Mirror image", ref mirror)) ClearAnalysis();
+        ImGui.SameLine();
+        if (ImGui.Button("Analyse image")) StartAnalysis();
+        ImGui.EndDisabled();
+        try
         {
-            Invalidate();
-            estimate = null;
-            preview?.Dispose();
-            preview = null;
-            var path = imagePath.Trim().Trim('"');
-            analysedPath = path;
-            var flip = mirror;
-            status = "Analysing locally. First use downloads the verified 134 MB model; later runs are offline.";
-            task = Task.Run(() => pipeline.AnalyseAsync(path,flip,configDir,lifetime.Token));
+            if (import)
+            {
+                imageDialog.OpenFileDialog("Import reference image", "Images{.png,.jpg,.jpeg,.bmp}",
+                    OnImageSelected, 1, startPath: string.IsNullOrEmpty(firstFolder) ? null : firstFolder, isModal: true);
+                firstFolder = null; // The picker remembers the last directory on subsequent opens.
+            }
+            imageDialog.Draw();
         }
-        if (task is not null) ImGui.TextDisabled("Analysis in progress...");
+        catch (Exception ex)
+        {
+            imageDialog.Reset();
+            log.Error(ex, "Image2Pose file picker failed");
+            status = "Could not open the image picker. Paste a file path above and click Analyse image.";
+        }
         ImGui.TextWrapped(status);
 
         if (estimate is not null)
@@ -114,17 +215,7 @@ internal sealed class MainWindow : Window, IDisposable
         ImGui.Separator();
         ImGui.Text("Retarget to Brio");
         ImGui.TextWrapped("Experimental 2.5D fitting. Start with a neutral humanoid actor, preferably in a T-pose or A-pose. Hidden depth and axial twist are retained approximately; check the resulting pose.");
-        if (ImGui.Button("Check Brio connection") || refreshActors)
-        {
-            refreshActors = false;
-            Invalidate();
-            var previous = actors.Count > 0 ? actors[selectedActor].Target : null;
-            actors = brio.CheckConnection(out brioStatus);
-            selectedActor = 0;
-            for (var i = 0; i < actors.Count; i++)
-                if (ReferenceEquals(actors[i].Target, previous)) selectedActor = i;
-        }
-        ImGui.TextWrapped(brioStatus);
+        if (brioStatus.Length > 0) ImGui.TextWrapped(brioStatus);
         if (actors.Count > 0)
         {
             if (ImGui.BeginCombo("Target actor",actors[selectedActor].Label))
@@ -361,6 +452,7 @@ internal sealed class MainWindow : Window, IDisposable
 
     public void Dispose()
     {
+        imageDialog.Reset();
         lifetime.Cancel();
         try {task?.GetAwaiter().GetResult();} catch { }
         preview?.Dispose();

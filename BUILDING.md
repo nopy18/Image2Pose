@@ -36,12 +36,19 @@ The script restores/builds the solution and collects the DalamudPackager `latest
 
 ## Brio and GPose regression checks
 
-After building Release, run `dotnet run --project tests/BrioSmoke -c Release`. The runner loads the compiled plugin with simulated Dalamud services and tests the bridge against v2 and v3 IPC call signatures. It covers GPose entry/exit, window visibility and focus, the close command, actor enumeration, pose JSON argument order, actor removal and unsupported providers. These headless checks cannot validate live game rendering or Brio's visual result.
+After building Release, run `dotnet run --project tests/BrioSmoke -c Release`. The runner loads the compiled plugin with simulated Dalamud services and tests the bridge against v2 and v3 IPC call signatures. It covers GPose entry/exit, window visibility and focus, the close command, repeated checks and notifications, delayed actors, bounded retries, pose JSON argument order, actor removal, unavailable providers and cancelled or missing images. These headless checks cannot validate live game rendering or Brio's visual result.
+
+To run real images through the compiled window's import callback in PowerShell, make the bundled ONNX runtime available to the test process and pass one or more local paths. The runner caches the model under the temporary Image2Pose-smoke directory.
+
+```powershell
+$env:PATH = "$(Resolve-Path .\Image2Pose\bin\Release\win-x64)" + [IO.Path]::PathSeparator + $env:PATH
+dotnet run --project tests/BrioSmoke -c Release -- "C:\path\reference.jpg" "C:\path\screenshot.bmp"
+```
 
 ## GPose acceptance test
 
 1. Extract the plugin package and load the DLL in a clean API 15-compatible Dalamud installation.
-2. Enable Brio. Before GPose, run `/image2pose` and check the detected Brio version. Enter GPose and check that the window remains available with a list of actors. Close and reopen it using the command during GPose. Confirm the overlay aligns with a full-body reference and check mirror mode.
+2. Enable Brio. Before GPose, run `/image2pose` and click **Check Brio connection** twice. Confirm the number changes and each click shows a notification with the version. Choose **Import image...**, select a full-body photo and confirm the overlay appears automatically. Reopen the picker and cancel to check that the overlay stays visible. Test mirror mode. Enter GPose, verify actor discovery, then close and reopen the window with the command.
 3. Select a frozen neutral humanoid actor. Generate and export a pose; verify the actor is unchanged before applying.
 4. Apply with explicit confirmation. Check body orientation, wrist/foot rotation, finger bones, proportions and any race-specific issues. Ensure omitted facial/expression and equipment bones are not individually overwritten.
 5. Verify restore via Brio and the saved backup. Repeat with low-quality images, hidden hands, and a non-humanoid actor (expected rejection).

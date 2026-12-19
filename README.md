@@ -2,11 +2,13 @@
 
 Image2Pose analyses a local reference image, visualizes whole-body landmarks, and generates an experimental pose for a humanoid Brio actor in GPose.
 
-## v0.2.1 GPose and Brio update
+## v0.2.2 image import and Brio feedback
+
+Choose **Import image...** to browse for a local PNG, JPG, JPEG or BMP. Selecting a file starts analysis automatically, even outside GPose. Cancelling keeps your current image and overlay. You can also paste a path and click **Analyse image**.
 
 Open or focus the plugin with `/image2pose` before or during GPose. It stays visible in GPose when the normal HUD is hidden. Close it with the window's X or `/image2pose close` for screenshots. Outside GPose the usual HUD behavior applies.
 
-**Check Brio connection** shows the detected IPC version even outside GPose. During GPose it also lists actors. If the list is empty while Brio loads, click the button again after your actor appears. Leaving GPose clears actor selection, generated pose and in-memory undo state. The reference image and on-disk backup remain available.
+**Check Brio connection** at the top of the window shows a numbered, timestamped result and sends a Dalamud notification on every click. It checks the API version outside GPose and also looks for actors inside GPose. If Brio is still loading actors, Image2Pose retries once per second for up to five seconds. You can click again at any time. Leaving GPose clears actor selection, the generated pose and in-memory undo state. The reference image and on-disk backup remain available.
 
 ## Features
 
@@ -19,9 +21,9 @@ Open or focus the plugin with `/image2pose` before or during GPose. It stays vis
 ## Use
 
 1. Load Image2Pose in an API 15-compatible Dalamud installation and enable Brio (IPC API v2 or v3).
-2. Enter GPose, open `/image2pose`, enter the full local PNG/JPEG path, and choose **Analyse image**. Use an image of a single, clearly framed person from head to toe, with visible hands and feet.
+2. Open `/image2pose`, choose **Import image...** and select a photo of one person from head to toe, with visible hands and feet.
 3. Inspect the overlay and hand close-ups. Adjust the landmark threshold until only reliable joints remain. Mirror the image and re-analyse if needed.
-4. Freeze the target humanoid actor in a neutral T- or A-pose using Brio. Select **Check Brio connection**, choose the actor, and set the view yaw if the reference is not frontal. Finger fitting is optional.
+4. Enter GPose and freeze the target humanoid actor in a neutral T- or A-pose using Brio. Select **Check Brio connection**, choose the actor below the overlay, and set the view yaw if the reference is not frontal. Finger fitting is optional.
 5. Select **Generate pose preview JSON**. Inspect/export the generated `.pose` file first; this does not change the actor.
 6. Select **Apply experimental pose to selected actor**, confirm, and inspect the result in GPose. The original pose is saved before applying; **Restore pre-apply pose** requests a restore. The backup also remains in the plugin config directory as `image2pose-before-apply.pose`.
 

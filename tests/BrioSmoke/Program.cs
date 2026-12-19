@@ -63,18 +63,18 @@ foreach (var v in new[] { (3,0), (2,0), (3,1) })
     (major, minor) = v;
     calls.Clear();
     inGPose = false;
-    var list = bridge.CheckConnection(out var status);
-    Check(list.Count == 0 && status.Contains($"v{major}.{minor} connected") && status.Contains("Enter GPose"),status);
+    var list = bridge.CheckConnection(out var status, out var state);
+    Check(state == BrioConnection.OutsideGPose && list.Count == 0 && status.Contains($"v{major}.{minor} connected") && status.Contains("Enter GPose"),status);
     Check(!bridge.TryApplyPoseJson(actor, pose, out _), "Wrote outside GPose");
     Check(!bridge.TryGetPoseJson(actor, out _, out _), "Read outside GPose");
     Check(calls.SequenceEqual(new[] { "Brio.ApiVersion" }), "Unexpected IPC outside GPose");
 
     inGPose = true;
     ready = false;
-    Check(bridge.CheckConnection(out status).Count == 0 && status.Contains("session"),status);
+    Check(bridge.CheckConnection(out status, out state).Count == 0 && state == BrioConnection.WaitingForActors && status.Contains("session"),status);
     ready = true;
-    list = bridge.CheckConnection(out status);
-    Check(list.Count == 1 && list[0].Label == "Test actor" && ReferenceEquals(list[0].Target, actor),status);
+    list = bridge.CheckConnection(out status, out state);
+    Check(state == BrioConnection.Ready && list.Count == 1 && list[0].Label == "Test actor" && ReferenceEquals(list[0].Target, actor),status);
     Check(bridge.TryGetPoseJson(actor, out var json, out var error) && json == pose,error);
     Check(bridge.TryApplyPoseJson(actor, json, out error),error);
     var before = writes;
@@ -88,14 +88,14 @@ foreach (var v in new[] { (3,0), (2,0), (3,1) })
 }
 major = 4;
 calls.Clear();
-Check(bridge.CheckConnection(out var warning).Count == 0 && warning.Contains("supports"), warning);
+Check(bridge.CheckConnection(out var warning, out var failure).Count == 0 && failure == BrioConnection.Failed && warning.Contains("supports"), warning);
 Check(!bridge.TryApplyPoseJson(actor, pose, out _) && calls.All(c => c == "Brio.ApiVersion"),"Unknown API used");
 available = false;
-Check(bridge.CheckConnection(out warning).Count == 0 && warning.Contains("unavailable"),warning);
+Check(bridge.CheckConnection(out warning, out failure).Count == 0 && failure == BrioConnection.Failed && warning.Contains("unavailable"),warning);
 Check(actorQueries == 6 && writes == 6, "Unexpected provider call count");
 Console.WriteLine("Missing and unsupported provider checks passed.");
 
-WindowChecks.Run();
+WindowChecks.Run(args);
 
 public class Stub : DispatchProxy
 {

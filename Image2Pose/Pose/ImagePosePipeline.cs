@@ -26,7 +26,7 @@ internal sealed class ImagePosePipeline : IDisposable
         try
         {
             ObjectDisposedException.ThrowIf(disposed, this);
-            if (!File.Exists(path)) throw new FileNotFoundException("Choose an existing local PNG/JPEG image.");
+            if (!File.Exists(path)) throw new FileNotFoundException("Choose an existing local PNG, JPEG or BMP image.");
             if (new FileInfo(path).Length > 64L * 1024 * 1024) throw new InvalidDataException("Image file exceeds 64 MB.");
             using var stream = File.OpenRead(path);
             var image = ImageResult.FromStream(stream, ColorComponents.RedGreenBlueAlpha);
