@@ -24,7 +24,7 @@ public sealed class Plugin : IDalamudPlugin
     public Plugin()
     {
         var brioBridge = new BrioBridge(PluginInterface);
-        mainWindow = new MainWindow(Log, brioBridge);
+        mainWindow = new MainWindow(Log, brioBridge, PluginInterface.GetPluginConfigDirectory());
         windowSystem.AddWindow(mainWindow);
 
         CommandManager.AddHandler(CommandName, new CommandInfo(OnCommand)
