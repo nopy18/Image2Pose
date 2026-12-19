@@ -1,6 +1,6 @@
 using Microsoft.ML.OnnxRuntime;
 using Microsoft.ML.OnnxRuntime.Tensors;
-using StbImageSharp;
+using StbImageNext;
 using System.Security.Cryptography;
 
 namespace Image2Pose.Pose;
@@ -37,7 +37,7 @@ internal sealed class ImagePosePipeline : IDisposable
         try
         {
             using var imageStream = File.OpenRead(path);
-            var image = ImageResult.FromStream(imageStream, ColorComponents.RedGreenBlueAlpha);
+            using var image = ImageResult.FromStream(imageStream, ColorComponents.RedGreenBlueAlpha);
             if (image.Width < 64 || image.Height < 64)
             {
                 LastError = "Image is too small. Use an image at least 64 × 64 pixels.";
