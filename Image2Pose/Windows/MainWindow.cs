@@ -12,6 +12,7 @@ internal sealed class MainWindow : Window, IDisposable
     private readonly IPluginLog log;
     private readonly ImagePosePipeline pipeline = new();
     private readonly BrioBridge brioBridge;
+    private readonly string pluginConfigDirectory;
     private IReadOnlyList<IGameObject> brioActors = Array.Empty<IGameObject>();
     private string brioStatus = "Not checked yet.";
     private string imagePath = string.Empty;
@@ -21,10 +22,11 @@ internal sealed class MainWindow : Window, IDisposable
     private bool mirror;
     private float confidenceThreshold = 0.25f;
 
-    public MainWindow(IPluginLog log, BrioBridge brioBridge) : base("Image2Pose###Image2Pose")
+    public MainWindow(IPluginLog log, BrioBridge brioBridge, string pluginConfigDirectory) : base("Image2Pose###Image2Pose")
     {
         this.log = log;
         this.brioBridge = brioBridge;
+        this.pluginConfigDirectory = pluginConfigDirectory;
         Size = new System.Numerics.Vector2(560, 460);
         SizeCondition = ImGuiCond.FirstUseEver;
     }
@@ -46,7 +48,7 @@ internal sealed class MainWindow : Window, IDisposable
             var threshold = confidenceThreshold;
             var mirrorInput = mirror;
             analysisTask = Task.Run(() => pipeline.AnalyseAsync(
-                path, threshold, mirrorInput, PluginInterface.GetPluginConfigDirectory()));
+                path, threshold, mirrorInput, pluginConfigDirectory));
         }
 
         if (analysisTask is { IsCompleted: true })
