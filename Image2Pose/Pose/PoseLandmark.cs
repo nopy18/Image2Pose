@@ -11,6 +11,16 @@ public sealed record PoseLandmark(int Index, float X, float Y, float Confidence)
 
 public sealed record PoseEstimate(IReadOnlyList<PoseLandmark> Landmarks, int ImageWidth, int ImageHeight, bool Mirrored)
 {
+    public PoseEstimate MovePoint(int index, Vector2 uv)
+    {
+        if (!float.IsFinite(uv.X) || !float.IsFinite(uv.Y)) return this;
+        uv = Vector2.Clamp(uv, Vector2.Zero, Vector2.One);
+        return this with
+        {
+            Landmarks = Landmarks.Select(p => p.Index == index ? p with { X = uv.X, Y = uv.Y } : p).ToArray()
+        };
+    }
+
     public Vector2? Point(int index, float threshold)
     {
         var p = Landmarks.FirstOrDefault(x => x.Index == index);

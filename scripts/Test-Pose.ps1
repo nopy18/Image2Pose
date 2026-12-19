@@ -19,6 +19,6 @@ $brio = Get-VerifiedFixture 'https://raw.githubusercontent.com/Etheirys/Brio/15e
 $project = Join-Path $root 'tests/PoseSmoke/PoseSmoke.csproj'
 dotnet run --project $project -c Release -- $full $TestDirectory $brio --known-reference
 if ($LASTEXITCODE -ne 0) { throw 'Full-body and Brio retarget smoke test failed.' }
-dotnet run --project $project -c Release --no-build -- $hand $TestDirectory --hand-only
+dotnet run --project $project -c Release --no-build -- $hand $TestDirectory $brio --hand-only
 if ($LASTEXITCODE -ne 0) { throw 'Hand smoke test failed.' }
 Write-Host 'Image2Pose smoke checks passed.' -ForegroundColor Green

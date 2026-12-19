@@ -11,13 +11,13 @@ internal sealed record RetargetResult(string Json, int AimedBones, int FingerBon
 /// Retargets visible image directions onto a captured humanoid Brio model-space skeleton.
 /// This is intentionally a 2.5D swing fit: twist and unobserved depth are not inferred.
 /// </summary>
-internal static class BrioRetargeter
+internal static partial class BrioRetargeter
 {
     private readonly record struct Bone(Vector3 P, Quaternion Q, Vector3 S);
     private static readonly CultureInfo Invariant = CultureInfo.InvariantCulture;
 
     public static RetargetResult Generate(PoseEstimate pose, string actorPoseJson, float threshold,
-        float viewYawDegrees, bool fingers)
+        float viewYawDegrees, bool fingers, bool upperBodyOnly = false)
     {
         if (!float.IsFinite(threshold) || threshold < .05f || threshold > 1 ||
             !float.IsFinite(viewYawDegrees) || pose.ImageWidth <= 0 || pose.ImageHeight <= 0)
@@ -46,8 +46,8 @@ internal static class BrioRetargeter
             "j_ude_b_l","j_ude_b_r","j_te_l","j_te_r","j_asi_a_l","j_asi_a_r","j_asi_b_l","j_asi_b_r","j_asi_d_l","j_asi_d_r"];
         if (essential.Any(b => !original.ContainsKey(b)))
             throw new InvalidDataException("Selected actor does not export a supported humanoid skeleton.");
-        if (new[] { 5,6,11,12 }.Count(i => pose.Point(i,threshold).HasValue) < 4)
-            throw new InvalidDataException("Need both shoulders and hips with sufficient landmark scores. Use a clearer full-body reference.");
+        if (!pose.Point(5, threshold).HasValue || !pose.Point(6, threshold).HasValue)
+            throw new InvalidDataException("Both shoulders need to be visible to fit the torso.");
 
         var state = new Dictionary<string, Bone>(StringComparer.Ordinal);
         var output = new JsonObject();
@@ -82,14 +82,22 @@ internal static class BrioRetargeter
             };
         }
 
-        bool Aim(string name, string? parent, Vector3? baseline, Vector2? imageDirection, float maxAngle = 175f, bool finger = false)
+        void Emit(string name, Bone target, bool finger)
+        {
+            state[name] = target;
+            output[name] = WriteBone(target);
+            aimed++;
+            if (finger) fingerCount++;
+        }
+
+        bool Aim(string name, string? parent, Vector3? baseline, Vector2? imageDirection, float maxAngle = 175f)
         {
             if (!original.ContainsKey(name)) { warnings.Add($"Missing bone {name}"); return false; }
             var current = Inherit(name,parent);
             state[name] = current;
             if (!baseline.HasValue || !imageDirection.HasValue ||
                 baseline.Value.LengthSquared() < 1e-8f ||
-                imageDirection.Value.LengthSquared() < (finger ? 2.25f : 16f))
+                imageDirection.Value.LengthSquared() < 16f)
                 return false;
 
             // Preserve the existing component pointing into/out of the image plane rather
@@ -103,10 +111,7 @@ internal static class BrioRetargeter
             var desired = Vector3.Transform(new Vector3(planar*radial,depth),yaw);
             var swing = FromTo(currentAim,desired,maxAngle);
             var target = current with { Q = Quaternion.Normalize(swing*current.Q) };
-            state[name] = target;
-            output[name] = WriteBone(target);
-            aimed++;
-            if (finger) fingerCount++;
+            Emit(name, target, false);
             return true;
         }
 
@@ -114,10 +119,24 @@ internal static class BrioRetargeter
             original.TryGetValue(a,out var x) && original.TryGetValue(b,out var y) ? y.P-x.P : null;
 
         // Pelvic roll and torso lean, without moving the actor/root or scaling bones.
-        Aim("j_kosi",null,Span("j_asi_a_r","j_asi_a_l"),Direction(12,11),45);
-        Aim("j_sebo_a","j_kosi",Span("j_sebo_a","j_kubi"),
-            Difference(Mean(11,12),Mean(5,6)),65);
-        Aim("j_kubi","j_sebo_a",Span("j_kubi","j_kao"),
+        var hipCenter = Mean(11,12);
+        if (!hipCenter.HasValue && !upperBodyOnly)
+            warnings.Add("Hips not visible. Fitting the upper body only.");
+        upperBodyOnly |= !hipCenter.HasValue;
+        if (!upperBodyOnly) Aim("j_kosi",null,Span("j_asi_a_r","j_asi_a_l"),Direction(12,11),45);
+        var torso = Difference(hipCenter,Mean(5,6));
+        Aim("j_sebo_a","j_kosi",Span("j_sebo_a","j_kubi"),torso,65);
+
+        // Shoulder slope and torso lean differ in a shrug or side bend. A small upper
+        // spine correction tilts both shoulders together without stretching the arms.
+        var chest = "j_sebo_a";
+        if (original.ContainsKey("j_sebo_c") && Direction(6,5) is { } shoulderLine &&
+            shoulderLine.Length() > Math.Max(8, (torso?.Length() ?? 0) * .22f))
+        {
+            chest = "j_sebo_c";
+            Aim(chest,"j_sebo_a",Span("j_ude_a_r","j_ude_a_l"),shoulderLine,25);
+        }
+        Aim("j_kubi",chest,Span("j_kubi","j_kao"),
             Difference(Mean(5,6),Mean(1,2)),40);
 
         // Head roll: preserve yaw/pitch from the actor because side-view facial depth is ambiguous.
@@ -146,40 +165,24 @@ internal static class BrioRetargeter
             var foot = B("j_asi_d");
 
             // Clavicle position/orientation follows torso; keep its natural shoulder offset.
-            if (original.ContainsKey(collar)) state[collar] = Inherit(collar,"j_sebo_a");
-            var armParent = state.ContainsKey(collar) ? collar : "j_sebo_a";
-            Aim(upper,armParent,Span(upper,fore),Direction(shoulder,elbow));
-            Aim(fore,upper,Span(fore,palm),Direction(elbow,wrist));
-            var palmDirection = Difference(Point(hand) ?? Point(wrist),Mean(hand+5,hand+9,hand+13,hand+17));
-            // Two independent wrist/hand estimates must agree before hand fitting.
-            var bodyWrist = Point(wrist);
-            var handWrist = Point(hand);
-            var consistentHand = bodyWrist.HasValue && handWrist.HasValue &&
-                Vector2.Distance(bodyWrist.Value,handWrist.Value) < Math.Max(12f, .15f * Vector2.Distance(Point(elbow) ?? bodyWrist.Value,bodyWrist.Value));
-            Aim(palm,fore,Span(palm,B("j_naka_a")),consistentHand ? palmDirection : null,100);
+            if (original.ContainsKey(collar)) state[collar] = Inherit(collar,chest);
+            var armParent = state.ContainsKey(collar) ? collar : chest;
+            bool upperFitted = Aim(upper,armParent,Span(upper,fore),Direction(shoulder,elbow));
+            bool foreFitted = Aim(fore,upper,Span(fore,palm),Direction(elbow,wrist));
+            var observed = HandObservation.Read(pose,hand,threshold);
+            if (!upperFitted || !foreFitted || observed is null ||
+                !FitHand(observed,left,yaw,fingers,original,Inherit(palm,fore),Emit))
+                warnings.Add($"{(left ? "Left" : "Right")} hand skipped. Need a visible arm, wrist and knuckles.");
+
+            if (upperBodyOnly) continue;
             Aim(thigh,"j_kosi",Span(thigh,shin),Direction(hip,knee));
             Aim(shin,thigh,Span(shin,foot),Direction(knee,ankle));
-            Aim(foot,shin,Span(foot,B("j_asi_e")),Direction(heel,toe),75);
-
-            if (!fingers || !consistentHand) continue;
-            string[] stems = ["j_oya","j_hito","j_naka","j_kusu","j_ko"];
-            for (var f = 0; f < stems.Length; f++)
-            {
-                var a = B(stems[f]+"_a");
-                var b = B(stems[f]+"_b");
-                var i = hand+1+f*4;
-                var link = Span(a,b);
-                if (!Aim(a,palm,link,Direction(i,i+1),90,true)) continue;
-                // FFXIV exposes two deforming bones per digit. Fit the remaining two
-                // observed joints as one distal segment, retaining the actor's local twist.
-                Vector3? terminal = null;
-                if (link.HasValue && original.TryGetValue(a,out var root) && original.TryGetValue(b,out var tip))
-                    terminal = Vector3.Transform(link.Value,Quaternion.Normalize(tip.Q*Quaternion.Inverse(root.Q)));
-                Aim(b,a,terminal,Direction(i+1,i+3),100,true);
-            }
+            if (Point(ankle).HasValue)
+                Aim(foot,shin,Span(foot,B("j_asi_e")),Direction(heel,toe),75);
         }
 
-        if (aimed < 8) throw new InvalidDataException("Too few valid bone directions to generate a safe preview.");
+        if (aimed - fingerCount < (upperBodyOnly ? 4 : 8))
+            throw new InvalidDataException("Too few valid body directions to generate a safe preview.");
         if (fingerCount == 0 && fingers) warnings.Add("No reliable finger segments; existing finger pose retained.");
         document["Bones"] = output;
         // IPC imports all transform components but not the model transform. Only send

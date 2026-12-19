@@ -26,6 +26,8 @@ dotnet run --project tests/PoseSmoke/PoseSmoke.csproj -- "C:\path\reference.jpg"
 
 The runner writes `landmarks.json` and `preview.rgba` in the supplied config directory and outputs group counts. Add a compatible Brio actor pose file as the third argument to also test model-space retargeting. It checks coverage suitable for the smoke references; a successful run is not a general accuracy benchmark.
 
+The V-sign regression starts with a curled hand on Brio's T-pose skeleton. It checks both hands at 0 and 30 degrees, projected index and middle finger directions, ring and little finger flexion, knuckle spacing, shoulder slope and exclusion of the lower body. It also checks that isolated points on an off-frame hand are rejected. The separate real open-hand fixture tests the projection of each visible non-thumb finger.
+
 ## Build Release
 
 ```powershell
@@ -53,6 +55,7 @@ dotnet run --project tests/BrioSmoke -c Release -- "C:\path\reference.jpg" "C:\p
 4. Apply with explicit confirmation. Check body orientation, wrist/foot rotation, finger bones, proportions and any race-specific issues. Ensure omitted facial/expression and equipment bones are not individually overwritten.
 5. Verify restore via Brio and the saved backup. Repeat with low-quality images, hidden hands, and a non-humanoid actor (expected rejection).
 6. Test offline after the cached model is present. Verify that missing/corrupt model files trigger the automatic checksum-verified download.
+7. Import a waist-up photo with a raised hand. Enable **Upper body only**, **Zoom into both hands** and **Adjust landmarks**. Drag a fingertip, check that generation is cleared, reset the adjustment, then regenerate. Confirm that a hand outside the image is skipped, the visible fingers follow the gesture and the hips and legs keep their starting pose.
 
 ## Limits
 

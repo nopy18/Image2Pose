@@ -2,7 +2,16 @@
 
 Image2Pose analyses a local reference image, visualizes whole-body landmarks, and generates an experimental pose for a humanoid Brio actor in GPose.
 
-## v0.2.2 image import and Brio feedback
+## v0.2.3 hand gestures and upper-body poses
+
+The hand fit uses the wrist and knuckle line to orient the palm. It fits extended fingers independently of the actor's starting curl, estimates bent fingers from their visible reach and fits the thumb separately. The upper spine follows the slope of the shoulders.
+
+- For a waist-up photo, enable **Upper body only (keep hips and legs)**. This also happens automatically if either hip is missing. Keep both shoulders visible.
+- **Zoom into both hands** shows the joints accepted for each hand. A scattered set of points, a mismatched wrist or fewer than three non-thumb knuckles shows **Hand not tracked**. That hand is skipped during pose fitting.
+- Turn on **Adjust landmarks** to see raw detections above the threshold and drag a point on the main image or hand close-up. Release to update it. **Reset adjustments** returns to the original detections. Adjusting a point preserves its score and clears any generated pose. Re-analyzing the image discards adjustments.
+- Generate a fresh pose after edits. **Export landmarks JSON** includes the current point coordinates. A single photo leaves palm depth and hidden fingers ambiguous, so check the fit in GPose.
+
+## Opening Image2Pose
 
 Choose **Import image...** to browse for a local PNG, JPG, JPEG or BMP. Selecting a file starts analysis automatically, even outside GPose. Cancelling keeps your current image and overlay. You can also paste a path and click **Analyse image**.
 

@@ -39,10 +39,16 @@ File.WriteAllText(Path.Combine(args[1], "landmarks.json"), JsonSerializer.Serial
 File.WriteAllBytes(Path.Combine(args[1], "preview.rgba"), analysis.PreviewRgba);
 Console.WriteLine($"Preview: {analysis.PreviewWidth}x{analysis.PreviewHeight}");
 
+if (handOnly && args.Length >= 4 && File.Exists(args[2])) HandChecks.OpenHand(pose,File.ReadAllText(args[2]));
 if (args.Length >= 3 && !handOnly)
 {
     var baseJson=File.ReadAllText(args[2]);
+    HandChecks.Gesture(baseJson);
     var result=BrioRetargeter.Generate(pose,baseJson,threshold,0,true);
+    var upper=BrioRetargeter.Generate(pose,baseJson,threshold,0,true,true);
+    var upperBones=System.Text.Json.Nodes.JsonNode.Parse(upper.Json)!["Bones"]!.AsObject();
+    if (upperBones.Any(k => k.Key == "j_kosi" || k.Key.StartsWith("j_asi_")) || upper.FingerBones != result.FingerBones)
+        throw new Exception("Upper-body mode changed the hips, legs or finger coverage.");
     var original=System.Text.Json.Nodes.JsonNode.Parse(baseJson)!["Bones"]!.AsObject();
     var fitted=System.Text.Json.Nodes.JsonNode.Parse(result.Json)!["Bones"]!.AsObject();
     if (result.AimedBones != fitted.Count || result.AimedBones < 16 || result.FingerBones < 4)

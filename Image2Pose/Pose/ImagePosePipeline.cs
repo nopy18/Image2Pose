@@ -116,7 +116,7 @@ internal sealed class ImagePosePipeline : IDisposable
         return landmarks;
     }
 
-    private static (int Index, float Score) Peak(Tensor<float> t, int joint)
+    private static (float Index, float Score) Peak(Tensor<float> t, int joint)
     {
         var index = 0;
         var maximum = float.NegativeInfinity;
@@ -124,6 +124,16 @@ internal sealed class ImagePosePipeline : IDisposable
         {
             var v = t[0,joint,j];
             if (float.IsFinite(v) && v > maximum) { maximum = v; index = j; }
+        }
+        // Estimate the peak between SimCC bins. A one-bin jump can noticeably change
+        // the angle of a short finger segment in a full-body image.
+        if (joint >= WholeBody.LeftHand && index > 0 && index + 1 < t.Dimensions[2])
+        {
+            var left = t[0,joint,index-1];
+            var right = t[0,joint,index+1];
+            var curvature = 2*maximum - left - right;
+            if (float.IsFinite(curvature) && curvature > 1e-6f && maximum > left && maximum > right)
+                return (index + Math.Clamp(.5f*(right-left)/curvature, -.5f, .5f), maximum);
         }
         return (index, float.IsFinite(maximum) ? maximum : 0f);
     }

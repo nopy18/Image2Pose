@@ -40,7 +40,12 @@ internal sealed class MainWindow : Window, IDisposable
     private IDalamudTextureWrap? preview;
     private bool mirror;
     private bool showBody = true, showHands = true, showFace, handCloseups;
-    private bool fitFingers = true;
+    private bool fitFingers = true, upperBodyOnly, editPoints;
+    private PoseEstimate? originalEstimate;
+    private int? draggedPoint;
+    private string? dragSource;
+    private Vector2 dragStart;
+    private HandObservation? leftHand, rightHand;
     private float threshold = .35f;
     private float viewYaw;
     private RetargetResult? generated;
@@ -123,7 +128,9 @@ internal sealed class MainWindow : Window, IDisposable
     {
         Invalidate();
         brioStatus = "";
-        estimate = null;
+        estimate = originalEstimate = null;
+        leftHand = rightHand = null;
+        draggedPoint = null;
         preview?.Dispose();
         preview = null;
         analysedPath = "";
@@ -153,7 +160,11 @@ internal sealed class MainWindow : Window, IDisposable
         StartAnalysis();
     }
 
-    public override void OnClose() => imageDialog.Reset();
+    public override void OnClose()
+    {
+        draggedPoint = null;
+        imageDialog.Reset();
+    }
 
     public override void Draw()
     {
@@ -191,23 +202,36 @@ internal sealed class MainWindow : Window, IDisposable
 
         if (estimate is not null)
         {
-            if (ImGui.SliderFloat("Minimum landmark score",ref threshold,.05f,.95f)) Invalidate();
+            if (ImGui.SliderFloat("Minimum landmark score",ref threshold,.05f,.95f)) UpdateHands();
             ImGui.Checkbox("Body / feet",ref showBody);
             ImGui.SameLine();
             ImGui.Checkbox("Hands",ref showHands);
             ImGui.SameLine();
             ImGui.Checkbox("Face",ref showFace);
+            if (ImGui.Checkbox("Adjust landmarks", ref editPoints)) draggedPoint = null;
+            if (originalEstimate is not null && !ReferenceEquals(originalEstimate,estimate))
+            {
+                ImGui.SameLine();
+                if (ImGui.Button("Reset adjustments"))
+                {
+                    estimate = originalEstimate;
+                    UpdateHands();
+                }
+            }
+            if (editPoints)
+                ImGui.TextWrapped("Drag a point in the image or hand close-up. Release to update. Scores stay unchanged.");
             DrawPreview(estimate);
             ImGui.Checkbox("Zoom into both hands",ref handCloseups);
             if(handCloseups && preview is not null)
             {
-                DrawHandDetail(estimate,WholeBody.LeftHand,"Left hand",new Vector4(1,.82f,.20f,1));
+                DrawHandDetail(estimate,leftHand,"Left hand",new Vector4(1,.82f,.20f,1));
                 ImGui.SameLine();
-                DrawHandDetail(estimate,WholeBody.RightHand,"Right hand",new Vector4(1,.34f,.67f,1));
+                DrawHandDetail(estimate,rightHand,"Right hand",new Vector4(1,.34f,.67f,1));
             }
             int Count(int first,int exclusive) => estimate.Landmarks.Count(p => p.Index >= first && p.Index < exclusive && p.IsUsable(threshold));
             ImGui.Text($"Body {Count(0,17)}/17   Feet {Count(17,23)}/6   Face {Count(23,91)}/68");
-            ImGui.Text($"Left hand {Count(91,112)}/21   Right hand {Count(112,133)}/21");
+            static string Summary(HandObservation? hand) => hand is null ? "unreliable" : $"{hand.Points.Count}/21";
+            ImGui.Text($"Left hand {Summary(leftHand)}   Right hand {Summary(rightHand)}");
             if (ImGui.Button("Export landmarks JSON"))
                 TryFileAction(() => Save("last-landmarks.json",JsonSerializer.Serialize(estimate,new JsonSerializerOptions { WriteIndented=true })));
         }
@@ -231,6 +255,7 @@ internal sealed class MainWindow : Window, IDisposable
             if (ImGui.SliderFloat("Reference view yaw",ref viewYaw,-180,180,"%.0f deg")) Invalidate();
             ImGui.TextDisabled("0 = front-facing reference; adjust for side-facing references.");
             if (ImGui.Checkbox("Fit individual finger bones",ref fitFingers)) Invalidate();
+            if (ImGui.Checkbox("Upper body only (keep hips and legs)",ref upperBodyOnly)) Invalidate();
 
             var actor=actors[selectedActor].Target;
             if (ImGui.Button("Export current actor pose"))
@@ -287,7 +312,8 @@ internal sealed class MainWindow : Window, IDisposable
         try
         {
             var result=task.GetAwaiter().GetResult();
-            estimate=result.Estimate;
+            estimate=originalEstimate=result.Estimate;
+            UpdateHands();
             status=$"Analysis complete: {estimate.ImageWidth} × {estimate.ImageHeight}; 133 candidate landmarks.";
             try
             {
@@ -309,6 +335,46 @@ internal sealed class MainWindow : Window, IDisposable
         finally { task=null; }
     }
 
+    private void UpdateHands()
+    {
+        Invalidate();
+        brioStatus = "";
+        leftHand = estimate is null ? null : HandObservation.Read(estimate,WholeBody.LeftHand,threshold);
+        rightHand = estimate is null ? null : HandObservation.Read(estimate,WholeBody.RightHand,threshold);
+    }
+
+    // Keep the crop fixed during a drag. Recompute the hand and invalidate any generated
+    // pose only once, when the user releases the point.
+    private void EditPoint(string id, Vector2 origin, Vector2 size, Vector2 uv0, Vector2 uv1, PoseLandmark? nearest)
+    {
+        if (!editPoints || estimate is null) return;
+        ImGui.SetCursorScreenPos(origin);
+        ImGui.InvisibleButton(id,size);
+        if (ImGui.IsItemActivated())
+        {
+            dragSource = id;
+            draggedPoint = nearest?.Index;
+            dragStart = ImGui.GetMousePos();
+        }
+        if (dragSource != id || draggedPoint is not { } index) return;
+        var local = Vector2.Clamp((ImGui.GetMousePos()-origin)/size, Vector2.Zero, Vector2.One);
+        if (ImGui.IsItemActive())
+        {
+            var pos = origin+local*size;
+            ImGui.GetWindowDrawList().AddCircle(pos,6,0xFFFFFFFF,16,2);
+        }
+        else
+        {
+            if (ImGui.IsItemDeactivated() && ImGui.IsMouseReleased(ImGuiMouseButton.Left) &&
+                Vector2.DistanceSquared(dragStart,ImGui.GetMousePos()) >= 1f)
+            {
+                estimate = estimate.MovePoint(index,uv0+local*(uv1-uv0));
+                UpdateHands();
+            }
+            draggedPoint = null;
+        }
+    }
+
     private void DrawPreview(PoseEstimate pose)
     {
         var width=Math.Max(100,ImGui.GetContentRegionAvail().X);
@@ -323,7 +389,9 @@ internal sealed class MainWindow : Window, IDisposable
         var rightColor=ImGui.GetColorU32(new Vector4(1,.34f,.67f,1));
         var faceColor=ImGui.GetColorU32(new Vector4(1,1,1,1));
         var outline=ImGui.GetColorU32(new Vector4(0,0,0,.85f));
-        var points=pose.Landmarks.Where(p=>p.IsUsable(threshold)).ToDictionary(p=>p.Index);
+        var points=pose.Landmarks.Where(p=>p.IsUsable(threshold) &&
+            (p.Index < WholeBody.LeftHand || editPoints || leftHand?.Points.ContainsKey(p.Index)==true ||
+             rightHand?.Points.ContainsKey(p.Index)==true)).ToDictionary(p=>p.Index);
         Vector2 Pixel(PoseLandmark p)=>origin+new Vector2(p.X*size.X,p.Y*size.Y);
         void Edge(int a,int b,uint color)
         {
@@ -352,36 +420,34 @@ internal sealed class MainWindow : Window, IDisposable
             var distance=Vector2.DistanceSquared(at,mouse);
             if(hovered&&distance<best) {best=distance;closest=p;}
         }
+        EditPoint("##editImage",origin,size,Vector2.Zero,Vector2.One,closest);
         if(closest is not null) ImGui.SetTooltip($"{WholeBody.Name(closest.Index)} | score {closest.Confidence:F2}");
         ImGui.TextDisabled("Cyan: body/feet   Yellow: left hand   Pink: right hand");
     }
 
-    private void DrawHandDetail(PoseEstimate pose,int start,string label,Vector4 rgba)
+    private void DrawHandDetail(PoseEstimate pose,HandObservation? observation,string label,Vector4 rgba)
     {
-        var hand=pose.Landmarks.Where(p=>p.Index>=start&&p.Index<start+21&&p.IsUsable(threshold)).ToArray();
         ImGui.BeginGroup();
         ImGui.Text(label);
-        if(hand.Length<3)
+        if (observation is null)
         {
-            ImGui.TextDisabled("Not enough visible joints");
+            ImGui.TextDisabled("Hand not tracked");
             ImGui.EndGroup();
             return;
         }
-        var w=pose.ImageWidth;var h=pose.ImageHeight;
-        var minX=hand.Min(p=>p.X)*w;var maxX=hand.Max(p=>p.X)*w;
-        var minY=hand.Min(p=>p.Y)*h;var maxY=hand.Max(p=>p.Y)*h;
-        var crop=Math.Clamp(Math.Max(maxX-minX,maxY-minY)*1.45f,Math.Min(48,Math.Min(w,h)),Math.Min(w,h));
-        var x=Math.Clamp((minX+maxX-crop)/2,0,w-crop);
-        var y=Math.Clamp((minY+maxY-crop)/2,0,h-crop);
-        var uv0=new Vector2(x/w,y/h);var uv1=new Vector2((x+crop)/w,(y+crop)/h);
-        var size=new Vector2(144,144);
+        var hand = pose.Landmarks.Where(p => observation.Points.ContainsKey(p.Index)).ToArray();
+        var start = observation.Start;
+        var (uv0,uv1) = observation.Crop(pose.ImageWidth,pose.ImageHeight);
+        var pixels = (uv1-uv0)*new Vector2(pose.ImageWidth,pose.ImageHeight);
+        var size = pixels * (164f/Math.Max(pixels.X,pixels.Y));
         var origin=ImGui.GetCursorScreenPos();
         ImGui.Image(preview!.Handle,size,uv0,uv1);
         var draw=ImGui.GetWindowDrawList();
         var points=hand.ToDictionary(p=>p.Index);
         var color=ImGui.GetColorU32(rgba);
         var outline=ImGui.GetColorU32(new Vector4(0,0,0,.85f));
-        Vector2 At(PoseLandmark p)=>origin+new Vector2((p.X*w-x)/crop*size.X,(p.Y*h-y)/crop*size.Y);
+        Vector2 At(PoseLandmark p)=>origin+(new Vector2(p.X,p.Y)-uv0)/(uv1-uv0)*size;
+        draw.PushClipRect(origin,origin+size,true);
         foreach(var (a,b) in WholeBody.HandEdges(start))
         {
             if(!points.TryGetValue(a,out var first)||!points.TryGetValue(b,out var second)) continue;
@@ -395,6 +461,8 @@ internal sealed class MainWindow : Window, IDisposable
             var pos=At(p);draw.AddCircleFilled(pos,4,outline);draw.AddCircleFilled(pos,2.8f,color);
             var dist=Vector2.DistanceSquared(pos,mouse);if(hover&&dist<best){best=dist;nearest=p;}
         }
+        draw.PopClipRect();
+        EditPoint("##edit"+start,origin,size,uv0,uv1,nearest);
         if(nearest is not null) ImGui.SetTooltip($"{WholeBody.Name(nearest.Index)} | score {nearest.Confidence:F2}");
         ImGui.EndGroup();
     }
@@ -406,7 +474,7 @@ internal sealed class MainWindow : Window, IDisposable
         if (!brio.TryGetPoseJson(actor,out var json,out var error)) {brioStatus=error;return;}
         try
         {
-            generated=BrioRetargeter.Generate(estimate,json,threshold,viewYaw,fitFingers);
+            generated=BrioRetargeter.Generate(estimate,json,threshold,viewYaw,fitFingers,upperBodyOnly);
             generatedActor=actor;
             baseline=json;
             brioStatus="Pose JSON ready for inspection/export. Apply only when satisfied with the landmark overlay.";
