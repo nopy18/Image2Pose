@@ -16,6 +16,7 @@ internal sealed class MainWindow : Window, IDisposable
     private string brioStatus = "Not checked yet.";
     private string imagePath = string.Empty;
     private string status = "Choose a reference image to begin.";
+    private Task<PoseEstimate?>? analysisTask;
     private PoseEstimate? estimate;
     private bool mirror;
     private float confidenceThreshold = 0.25f;
@@ -35,20 +36,34 @@ internal sealed class MainWindow : Window, IDisposable
         ImGui.Text("Reference image path");
         ImGui.SetNextItemWidth(-1);
         ImGui.InputText("##imagepath", ref imagePath, 1024);
-        ImGui.TextDisabled("Enter a local PNG/JPEG path. A native file picker will be added in the next milestone.");
+        ImGui.TextDisabled("Enter a local PNG/JPEG path. The first analysis downloads a verified model; later runs work offline.");
         ImGui.SliderFloat("Minimum landmark confidence", ref confidenceThreshold, 0.05f, 0.95f);
         ImGui.Checkbox("Mirror left/right", ref mirror);
-        if (ImGui.Button("Analyse image", new System.Numerics.Vector2(150, 0)))
+        if (ImGui.Button("Analyse image", new System.Numerics.Vector2(150, 0)) && analysisTask is null)
+        {
+            status = "Loading local pose model and analysing image...";
+            var path = imagePath;
+            var threshold = confidenceThreshold;
+            var mirrorInput = mirror;
+            analysisTask = Task.Run(() => pipeline.AnalyseAsync(
+                path, threshold, mirrorInput, PluginInterface.GetPluginConfigDirectory()));
+        }
+
+        if (analysisTask is { IsCompleted: true })
         {
             try
             {
-                estimate = pipeline.Analyse(imagePath, confidenceThreshold, mirror);
-                status = estimate is null ? pipeline.LastError : "Image decoded. Pose inference engine is not bundled in this starter build.";
+                estimate = analysisTask.GetAwaiter().GetResult();
+                status = estimate is null ? pipeline.LastError : pipeline.LastError;
             }
             catch (Exception ex)
             {
                 log.Error(ex, "Image2Pose analysis failed");
                 status = ex.Message;
+            }
+            finally
+            {
+                analysisTask = null;
             }
         }
         ImGui.SameLine();
@@ -77,12 +92,12 @@ internal sealed class MainWindow : Window, IDisposable
         ImGui.Spacing();
         ImGui.Text("Pipeline status");
         ImGui.BulletText("Image selection and validation: starter implementation");
-        ImGui.BulletText("2D body landmark inference: pending bundled ONNX model");
-        ImGui.BulletText("3D skeleton fitting / finger articulation: pending");
-        ImGui.BulletText("Brio pose application: pending verified Brio API or .pose writer");
+        ImGui.BulletText("2D body landmark inference: MoveNet Lightning ONNX (17 body joints)");
+        ImGui.BulletText("3D skeleton fitting / finger articulation: pending (MoveNet is 2D and has no finger joints)");
+        ImGui.BulletText("Brio IPC v2 connection and pose-import bridge: implemented; bone mapping pending");
         ImGui.Spacing();
-        ImGui.TextWrapped("This build intentionally does not write game memory or call undocumented Brio internals. It is a safe plugin scaffold, not yet a working image-to-pose converter.");
+        ImGui.TextWrapped("Image analysis now runs locally. Applying a pose is not enabled yet because 2D landmarks still need to be fitted to Brio bone transforms.");
     }
 
-    public void Dispose() { }
+    public void Dispose() { pipeline.Dispose(); }
 }
