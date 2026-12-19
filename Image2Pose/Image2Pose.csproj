@@ -12,7 +12,7 @@
     <RootNamespace>Image2Pose</RootNamespace>
   </PropertyGroup>
   <ItemGroup>
-    <PackageReference Include="StbImageSharp" Version="2.30.16" />
+    <PackageReference Include="StbImageNext" Version="1.1.0" />
     <PackageReference Include="Microsoft.ML.OnnxRuntime" Version="1.32.0" />
   </ItemGroup>
 </Project>
