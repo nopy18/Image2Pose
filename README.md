@@ -1,53 +1,44 @@
-# Image2Pose — Dalamud plugin starter (v0.1.0)
+# Image2Pose — offline-first Dalamud plugin
 
-An offline-first FFXIV Dalamud plugin scaffold for turning a reference image into a Brio-compatible character pose.
+Image2Pose analyses a local reference image and is being built to transfer the resulting pose to a Brio actor.
 
-Repository: https://github.com/nopy18/Image2Pose
+## Current implementation
 
-## Current status
+- **Local inference:** MoveNet SinglePose Lightning runs through ONNX Runtime on the user's PC.
+- **Model handling:** the first analysis downloads a quantized ONNX model into the plugin's config folder and verifies its SHA-256 hash. The cached model is then used offline.
+- **Current landmarks:** 17 COCO body landmarks (head, shoulders, elbows, wrists, hips, knees and ankles).
+- **Brio connection:** checks Brio IPC API v2, lists Brio actors, and includes a guarded JSON pose-import call.
+- **Debug export:** detected landmarks can be exported to `last-landmarks.json` in the plugin config directory.
 
-**This is not yet a working image-to-pose converter.** This is the initial plugin shell and local image-validation layer. The pose inference model, 2D-to-3D skeleton fitting, finger pose estimation, Brio bridge, and `.pose` serialization are not implemented. The UI reports this honestly and will not claim an image was converted.
+The model is MoveNet SinglePose Lightning, an Apache-2.0 ONNX export. It estimates 2D body keypoints; it does **not** estimate finger joints or a complete 3D skeleton. Model source and checksum are pinned in `ImagePosePipeline.cs`.
 
-## Design requirements
+## Still to implement
 
-- One Dalamud plugin; no Python, Blender, OpenPose, or separate user-installed desktop application.
-- Local processing only; reference images must not be uploaded.
-- Full-body target: head, spine, clavicles, arms, wrists, fingers, hips, legs, feet, and actor orientation.
-- Use a supported Brio API if available; otherwise generate a validated `.pose` file for Brio's importer. Never write game memory directly.
-- Bundle the inference runtime and model with the plugin release, subject to redistribution licences.
+1. Upgrade the recognizer to a whole-body model (133 landmarks including hands, fingers, face and feet). RTMW is the current candidate; it needs a person detector/crop stage and its ONNX preprocessing/output decoder.
+2. Reconstruct a plausible 3D skeleton from 2D landmarks, with confidence-aware handling of occluded joints. A single photo cannot uniquely reveal hidden-side depth.
+3. Fit the result to FFXIV/Brio bone names and local bone rotations, preserving the target actor's proportions and avoiding invalid transforms.
+4. Enable the Apply-to-Brio action only after the generated pose JSON has been validated against Brio's current pose schema.
+5. Test the full flow in GPose on a clean Windows x64 installation.
+
+Image2Pose uses Brio's documented IPC rather than writing game memory or calling private internals. Applying a generated pose is not enabled yet.
 
 ## Build
 
-Requires Windows x64, the .NET 10 SDK, Dalamud API 15 development environment, and Dalamud.NET.Sdk.
+Requires Windows x64, .NET 10 SDK, Dalamud API 15 development environment, and Dalamud.NET.Sdk.
 
 ```powershell
 .\scripts\Install-DotNet10.ps1
 .\scripts\Build-Release.ps1
 ```
 
-This repository contains source code, not an installable plugin release. It has not yet been compiled or tested in-game.
+## Privacy and model download
 
-## Planned milestones
-
-1. Bundle a redistributable ONNX pose model and ONNX Runtime for local CPU inference.
-2. Reconstruct a 3D humanoid pose, exposing confidence and occlusion warnings. A single image cannot uniquely determine hidden-side depth.
-3. Map estimated joints to FFXIV skeleton bones with proportion normalization and joint limits.
-4. Verify Brio's supported API or `.pose` schema and implement a safe handoff.
-5. Bundle licensed model/runtime assets and test on a clean Dalamud installation.
-
-## Project layout
-
-- `Image2Pose/Plugin.cs` — Dalamud entry point and `/image2pose` command.
-- `Image2Pose/Windows/MainWindow.cs` — ImGui UI.
-- `Image2Pose/Pose/PoseLandmark.cs` — normalized landmark data model.
-- `Image2Pose/Pose/ImagePosePipeline.cs` — local image decode/validation boundary; inference TODO.
-
-## Compatibility
-
-Targets Dalamud API 15 / .NET 10. Verify against the Dalamud SDK version installed by the target user's launcher at build time.
+Reference images are decoded and processed locally; they are not uploaded. The only network request is the initial download of the ONNX model from Hugging Face. The download is SHA-256 checked and cached locally for later offline use.
 
 ## References
 
-- https://dalamud.dev/plugin-development/getting-started/
-- https://dalamud.dev/versions/v15/
-- https://github.com/Etheirys/Brio
+- Brio repository and IPC API: https://github.com/Etheirys/Brio
+- Brio IPC v2 API source: https://github.com/Etheirys/Brio/blob/main/BrioAPI_V2.cs
+- MoveNet ONNX model: https://huggingface.co/Xenova/movenet-singlepose-lightning
+- MoveNet model card: https://storage.googleapis.com/movenet/MoveNet.SinglePose%20Model%20Card.pdf
+- ONNX Runtime: https://www.nuget.org/packages/Microsoft.ML.OnnxRuntime
