@@ -15,6 +15,7 @@ internal sealed class BrioBridge
     private readonly ICallGateSubscriber<IGameObject[]?> getAllActors;
     private readonly ICallGateSubscriber<IGameObject, bool> actorExists;
     private readonly ICallGateSubscriber<IGameObject, string, bool, bool> loadPoseFromJson;
+    private readonly ICallGateSubscriber<IGameObject, string> getPoseAsJson;
 
     public BrioBridge(IDalamudPluginInterface pluginInterface)
     {
@@ -22,6 +23,7 @@ internal sealed class BrioBridge
         getAllActors = pluginInterface.GetIpcSubscriber<IGameObject[]?>("Brio.Actor.GetAll");
         actorExists = pluginInterface.GetIpcSubscriber<IGameObject, bool>("Brio.Actor.Exists");
         loadPoseFromJson = pluginInterface.GetIpcSubscriber<IGameObject, string, bool, bool>("Brio.Actor.Pose.LoadFromJson");
+        getPoseAsJson = pluginInterface.GetIpcSubscriber<IGameObject, string>("Brio.Actor.Pose.GetPoseAsJson");
     }
 
     public bool TryGetActors(out IReadOnlyList<IGameObject> actors, out string error)
@@ -39,6 +41,37 @@ internal sealed class BrioBridge
         catch (Exception ex)
         {
             error = $"Brio actor query failed: {ex.Message}";
+            return false;
+        }
+    }
+
+    public bool TryGetPoseJson(IGameObject actor, out string poseJson, out string error)
+    {
+        poseJson = string.Empty;
+        if (!TryCheckVersion(out error))
+            return false;
+
+        try
+        {
+            if (!actorExists.InvokeFunc(actor))
+            {
+                error = "The selected actor is no longer available in Brio.";
+                return false;
+            }
+
+            poseJson = getPoseAsJson.InvokeFunc(actor);
+            if (string.IsNullOrWhiteSpace(poseJson))
+            {
+                error = "Brio returned an empty pose JSON document.";
+                return false;
+            }
+
+            error = string.Empty;
+            return true;
+        }
+        catch (Exception ex)
+        {
+            error = $"Brio pose export failed: {ex.Message}";
             return false;
         }
     }
