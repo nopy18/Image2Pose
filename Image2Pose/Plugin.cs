@@ -1,4 +1,5 @@
 using Dalamud.Game.Command;
+using Dalamud.IoC;
 using Dalamud.Interface.Windowing;
 using Dalamud.Plugin;
 using Dalamud.Plugin.Services;
@@ -9,24 +10,30 @@ namespace Image2Pose;
 public sealed class Plugin : IDalamudPlugin
 {
     private const string CommandName = "/image2pose";
-    private readonly ICommandManager commandManager;
+
+    [PluginService] internal static IDalamudPluginInterface PluginInterface { get; private set; } = null!;
+    [PluginService] internal static ICommandManager CommandManager { get; private set; } = null!;
+    [PluginService] internal static IPluginLog Log { get; private set; } = null!;
+
     private readonly WindowSystem windowSystem = new("Image2Pose");
     private readonly MainWindow mainWindow;
 
     public string Name => "Image2Pose";
 
-    public Plugin(IDalamudPluginInterface pluginInterface, ICommandManager commandManager,
-        IUiBuilder uiBuilder, IPluginLog log)
+    public Plugin()
     {
-        this.commandManager = commandManager;
-        mainWindow = new MainWindow(log);
+        mainWindow = new MainWindow(Log);
         windowSystem.AddWindow(mainWindow);
-        commandManager.AddHandler(CommandName, new CommandInfo(OnCommand)
+
+        CommandManager.AddHandler(CommandName, new CommandInfo(OnCommand)
         {
             HelpMessage = "Open Image2Pose: local image-to-pose workbench."
         });
-        uiBuilder.Draw += windowSystem.Draw;
-        uiBuilder.OpenConfigUi += Toggle;
+
+        PluginInterface.UiBuilder.Draw += windowSystem.Draw;
+        PluginInterface.UiBuilder.OpenConfigUi += Toggle;
+        PluginInterface.UiBuilder.OpenMainUi += Toggle;
+        Log.Information("Image2Pose loaded.");
     }
 
     private void OnCommand(string command, string args) => Toggle();
@@ -34,8 +41,11 @@ public sealed class Plugin : IDalamudPlugin
 
     public void Dispose()
     {
-        commandManager.RemoveHandler(CommandName);
-        mainWindow.Dispose();
+        PluginInterface.UiBuilder.Draw -= windowSystem.Draw;
+        PluginInterface.UiBuilder.OpenConfigUi -= Toggle;
+        PluginInterface.UiBuilder.OpenMainUi -= Toggle;
+        CommandManager.RemoveHandler(CommandName);
         windowSystem.RemoveAllWindows();
+        mainWindow.Dispose();
     }
 }
