@@ -35,6 +35,8 @@ jobs:
         run: dotnet restore .\Image2Pose.sln
       - name: Build Release
         run: dotnet build .\Image2Pose.sln -c Release --no-restore
+      - name: Brio IPC and GPose window checks with simulated services
+        run: dotnet run --project tests/BrioSmoke -c Release
       - name: Real-image and Brio retarget smoke tests
         shell: pwsh
         run: .\scripts\Test-Pose.ps1 -TestDirectory "$env:RUNNER_TEMP\image2pose-smoke"

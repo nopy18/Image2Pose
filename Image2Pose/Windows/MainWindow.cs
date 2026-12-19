@@ -19,7 +19,8 @@ internal sealed class MainWindow : Window, IDisposable
     private readonly CancellationTokenSource lifetime = new();
     private readonly BrioBridge brio;
     private readonly string configDir;
-    private IReadOnlyList<IGameObject> actors = Array.Empty<IGameObject>();
+    private IReadOnlyList<BrioActor> actors = [];
+    private bool refreshActors;
     private int selectedActor;
     private string brioStatus = "Enter GPose and check Brio connection.";
     private string imagePath = "";
@@ -48,6 +49,18 @@ internal sealed class MainWindow : Window, IDisposable
         this.configDir = configDir;
         Size = new Vector2(680, 860);
         SizeCondition = ImGuiCond.FirstUseEver;
+    }
+
+    public void OnGPoseChanged(bool active)
+    {
+        // Run even when the window is closed. References and undo data belong to one GPose session.
+        Invalidate();
+        actors = [];
+        selectedActor = 0;
+        undoActor = null;
+        undoJson = null;
+        refreshActors = active;
+        brioStatus = active ? "Waiting for Brio actors..." : "Check Brio here or enter GPose to select an actor.";
     }
 
     public override void Draw()
@@ -101,24 +114,24 @@ internal sealed class MainWindow : Window, IDisposable
         ImGui.Separator();
         ImGui.Text("Retarget to Brio");
         ImGui.TextWrapped("Experimental 2.5D fitting. Start with a neutral humanoid actor, preferably in a T-pose or A-pose. Hidden depth and axial twist are retained approximately; check the resulting pose.");
-        if (ImGui.Button("Check Brio connection"))
+        if (ImGui.Button("Check Brio connection") || refreshActors)
         {
+            refreshActors = false;
             Invalidate();
-            if (brio.TryGetActors(out var found,out var error))
-            {
-                actors = found;
-                selectedActor = Math.Clamp(selectedActor,0,Math.Max(0,actors.Count-1));
-                brioStatus = $"Brio API v2 connected. {actors.Count} actor(s).";
-            }
-            else { actors = Array.Empty<IGameObject>(); brioStatus = error; }
+            var previous = actors.Count > 0 ? actors[selectedActor].Target : null;
+            actors = brio.CheckConnection(out brioStatus);
+            selectedActor = 0;
+            for (var i = 0; i < actors.Count; i++)
+                if (ReferenceEquals(actors[i].Target, previous)) selectedActor = i;
         }
+        ImGui.TextWrapped(brioStatus);
         if (actors.Count > 0)
         {
-            if (ImGui.BeginCombo("Target actor",actors[selectedActor].Name.TextValue))
+            if (ImGui.BeginCombo("Target actor",actors[selectedActor].Label))
             {
                 for (var i=0; i<actors.Count; i++)
                 {
-                    if (ImGui.Selectable($"{actors[i].Name.TextValue}##actor{i}",i==selectedActor))
+                    if (ImGui.Selectable($"{actors[i].Label}##actor{i}",i==selectedActor))
                     { selectedActor=i; Invalidate(); }
                     if (i==selectedActor) ImGui.SetItemDefaultFocus();
                 }
@@ -128,7 +141,7 @@ internal sealed class MainWindow : Window, IDisposable
             ImGui.TextDisabled("0 = front-facing reference; adjust for side-facing references.");
             if (ImGui.Checkbox("Fit individual finger bones",ref fitFingers)) Invalidate();
 
-            var actor=actors[selectedActor];
+            var actor=actors[selectedActor].Target;
             if (ImGui.Button("Export current actor pose"))
             {
                 if (brio.TryGetPoseJson(actor,out var json,out var error))
@@ -175,7 +188,6 @@ internal sealed class MainWindow : Window, IDisposable
                 else brioStatus=error;
             }
         }
-        ImGui.TextWrapped(brioStatus);
     }
 
     private void PollAnalysis()

@@ -1,72 +1,118 @@
 using Dalamud.Game.ClientState.Objects.Types;
 using Dalamud.Plugin;
 using Dalamud.Plugin.Ipc;
+using Dalamud.Plugin.Services;
 
 namespace Image2Pose.Brio;
 
-/// <summary>
-/// Thin adapter for Brio's documented IPC API v2. It never accesses game memory directly.
-/// </summary>
-internal sealed class BrioBridge
+// Cache labels while the actors are live, so rendering a combo never reads a despawned actor.
+internal sealed record BrioActor(IGameObject Target, string Label);
+
+/// <summary>Brio IPC v2 and v3. Read the shared version endpoint on each operation, including after plugin reloads.</summary>
+internal sealed class BrioBridge(IDalamudPluginInterface pi, IClientState client)
 {
-    private const int SupportedMajorVersion = 2;
+    private readonly ICallGateSubscriber<(int Major, int Minor)> apiVersion =
+        pi.GetIpcSubscriber<(int, int)>("Brio.ApiVersion");
 
-    private readonly ICallGateSubscriber<(int Major, int Minor)> apiVersion;
-    private readonly ICallGateSubscriber<IGameObject[]?> getAllActors;
-    private readonly ICallGateSubscriber<IGameObject, bool> actorExists;
-    private readonly ICallGateSubscriber<IGameObject, string, bool, bool> loadPoseFromJson;
-    private readonly ICallGateSubscriber<IGameObject, string> getPoseAsJson;
-
-    public BrioBridge(IDalamudPluginInterface pluginInterface)
+    private bool TryVersion(out int major, out string version, out string error)
     {
-        apiVersion = pluginInterface.GetIpcSubscriber<(int Major, int Minor)>("Brio.ApiVersion");
-        getAllActors = pluginInterface.GetIpcSubscriber<IGameObject[]?>("Brio.Actor.GetAll");
-        actorExists = pluginInterface.GetIpcSubscriber<IGameObject, bool>("Brio.Actor.Exists");
-        loadPoseFromJson = pluginInterface.GetIpcSubscriber<IGameObject, string, bool, bool>("Brio.Actor.Pose.LoadFromJson");
-        getPoseAsJson = pluginInterface.GetIpcSubscriber<IGameObject, string>("Brio.Actor.Pose.GetPoseAsJson");
-    }
-
-    public bool TryGetActors(out IReadOnlyList<IGameObject> actors, out string error)
-    {
-        actors = Array.Empty<IGameObject>();
-        if (!TryCheckVersion(out error))
-            return false;
-
+        major = 0;
+        version = "";
         try
         {
-            actors = getAllActors.InvokeFunc() ?? Array.Empty<IGameObject>();
-            error = string.Empty;
+            var value = apiVersion.InvokeFunc();
+            major = value.Major;
+            version = $"Brio API v{major}.{value.Minor}";
+            if (major is not (2 or 3))
+            {
+                error = $"Detected {version}. Image2Pose supports Brio API v2 and v3.";
+                return false;
+            }
+
+            error = "";
             return true;
         }
         catch (Exception ex)
         {
-            error = $"Brio actor query failed: {ex.Message}";
+            error = $"Brio is unavailable. Check that Brio is installed and enabled. ({ex.Message})";
             return false;
         }
     }
 
-    public bool TryGetPoseJson(IGameObject actor, out string poseJson, out string error)
+    // Version checks also work before GPose. Only ask Brio for game objects during a session.
+    public IReadOnlyList<BrioActor> CheckConnection(out string status)
     {
-        poseJson = string.Empty;
-        if (!TryCheckVersion(out error))
-            return false;
+        if (!TryVersion(out var major, out var version, out status)) return [];
+        if (!client.IsGPosing)
+        {
+            status = $"{version} connected. Enter GPose to list actors.";
+            return [];
+        }
 
         try
         {
-            if (!actorExists.InvokeFunc(actor))
+            var label = major == 3 ? "Brio.GetAllActors.V3" : "Brio.Actor.GetAll";
+            var found = pi.GetIpcSubscriber<IGameObject[]?>(label).InvokeFunc();
+            if (found is null)
             {
-                error = "The selected actor is no longer available in Brio.";
-                return false;
+                status = $"{version} connected. Brio has no active GPose session yet. Check again after GPose loads.";
+                return [];
             }
 
-            poseJson = getPoseAsJson.InvokeFunc(actor);
+            var actors = new List<BrioActor>();
+            foreach (var actor in found)
+            {
+                if (actor is null || !actor.IsValid()) continue;
+                var name = actor.Name.TextValue;
+                actors.Add(new(actor, string.IsNullOrWhiteSpace(name) ? $"Actor {actors.Count+1}" : name));
+            }
+
+            status = actors.Count == 0
+                ? $"{version} connected. No actors yet. Check again when the actors appear in Brio."
+                : $"{version} connected. Found {actors.Count} actor(s).";
+            return actors;
+        }
+        catch (Exception ex)
+        {
+            status = $"{version} detected. Brio actor query failed: {ex.Message}";
+            return [];
+        }
+    }
+
+    private bool TryCheckActor(IGameObject actor, out int major, out string error)
+    {
+        major = 0;
+        if (!client.IsGPosing)
+        {
+            error = "Enter GPose and check the Brio connection again.";
+            return false;
+        }
+
+        if (!TryVersion(out major, out _, out error)) return false;
+        var label = major == 3 ? "Brio.ActorExists.V3" : "Brio.Actor.Exists";
+        if (!actor.IsValid() || !pi.GetIpcSubscriber<IGameObject, bool>(label).InvokeFunc(actor))
+        {
+            error = "The selected actor is no longer available. Check the Brio connection again.";
+            return false;
+        }
+
+        return true;
+    }
+
+    public bool TryGetPoseJson(IGameObject actor, out string poseJson, out string error)
+    {
+        poseJson = "";
+        try
+        {
+            if (!TryCheckActor(actor, out var major, out error)) return false;
+            var label = major == 3 ? "Brio.GetPoseAsJson.V3" : "Brio.Actor.Pose.GetPoseAsJson";
+            poseJson = pi.GetIpcSubscriber<IGameObject, string?>(label).InvokeFunc(actor) ?? "";
             if (string.IsNullOrWhiteSpace(poseJson))
             {
-                error = "Brio returned an empty pose JSON document.";
+                error = "Brio returned an empty pose. Wait for the actor to load in GPose and try again.";
                 return false;
             }
 
-            error = string.Empty;
             return true;
         }
         catch (Exception ex)
@@ -78,9 +124,6 @@ internal sealed class BrioBridge
 
     public bool TryApplyPoseJson(IGameObject actor, string poseJson, out string error)
     {
-        if (!TryCheckVersion(out error))
-            return false;
-
         if (string.IsNullOrWhiteSpace(poseJson))
         {
             error = "Pose JSON is empty.";
@@ -89,45 +132,20 @@ internal sealed class BrioBridge
 
         try
         {
-            if (!actorExists.InvokeFunc(actor))
-            {
-                error = "The selected actor is no longer available in Brio.";
-                return false;
-            }
-
-            if (!loadPoseFromJson.InvokeFunc(actor, poseJson, false))
-            {
+            if (!TryCheckActor(actor, out var major, out error)) return false;
+            // v3 moved the legacy-CMTool flag before the JSON string. Never retry a write via a different API.
+            var accepted = major == 3
+                ? pi.GetIpcSubscriber<IGameObject, bool, string, bool>("Brio.LoadPoseFromJson.V3")
+                    .InvokeFunc(actor, false, poseJson)
+                : pi.GetIpcSubscriber<IGameObject, string, bool, bool>("Brio.Actor.Pose.LoadFromJson")
+                    .InvokeFunc(actor, poseJson, false);
+            if (!accepted)
                 error = "Brio rejected the pose JSON. Check the target actor and pose format.";
-                return false;
-            }
-
-            error = string.Empty;
-            return true;
+            return accepted;
         }
         catch (Exception ex)
         {
             error = $"Brio pose import failed: {ex.Message}";
-            return false;
-        }
-    }
-
-    private bool TryCheckVersion(out string error)
-    {
-        try
-        {
-            var version = apiVersion.InvokeFunc();
-            if (version.Major != SupportedMajorVersion)
-            {
-                error = $"Unsupported Brio IPC version {version.Major}.{version.Minor}; Image2Pose requires API v2.";
-                return false;
-            }
-
-            error = string.Empty;
-            return true;
-        }
-        catch (Exception ex)
-        {
-            error = $"Brio is unavailable. Install and enable Brio, then enter GPose. ({ex.Message})";
             return false;
         }
     }
