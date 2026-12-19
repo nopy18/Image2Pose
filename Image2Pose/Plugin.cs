@@ -4,6 +4,7 @@ using Dalamud.Interface.Windowing;
 using Dalamud.Plugin;
 using Dalamud.Plugin.Services;
 using Image2Pose.Windows;
+using Image2Pose.Brio;
 
 namespace Image2Pose;
 
@@ -22,7 +23,8 @@ public sealed class Plugin : IDalamudPlugin
 
     public Plugin()
     {
-        mainWindow = new MainWindow(Log);
+        var brioBridge = new BrioBridge(PluginInterface);
+        mainWindow = new MainWindow(Log, brioBridge);
         windowSystem.AddWindow(mainWindow);
 
         CommandManager.AddHandler(CommandName, new CommandInfo(OnCommand)
