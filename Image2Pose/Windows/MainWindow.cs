@@ -2,6 +2,8 @@ using Dalamud.Interface.Windowing;
 using Dalamud.Plugin.Services;
 using Dalamud.Bindings.ImGui;
 using Image2Pose.Pose;
+using Image2Pose.Brio;
+using Dalamud.Game.ClientState.Objects.Types;
 
 namespace Image2Pose.Windows;
 
@@ -9,15 +11,19 @@ internal sealed class MainWindow : Window, IDisposable
 {
     private readonly IPluginLog log;
     private readonly ImagePosePipeline pipeline = new();
+    private readonly BrioBridge brioBridge;
+    private IReadOnlyList<IGameObject> brioActors = Array.Empty<IGameObject>();
+    private string brioStatus = "Not checked yet.";
     private string imagePath = string.Empty;
     private string status = "Choose a reference image to begin.";
     private PoseEstimate? estimate;
     private bool mirror;
     private float confidenceThreshold = 0.25f;
 
-    public MainWindow(IPluginLog log) : base("Image2Pose###Image2Pose")
+    public MainWindow(IPluginLog log, BrioBridge brioBridge) : base("Image2Pose###Image2Pose")
     {
         this.log = log;
+        this.brioBridge = brioBridge;
         Size = new System.Numerics.Vector2(560, 460);
         SizeCondition = ImGuiCond.FirstUseEver;
     }
@@ -51,6 +57,21 @@ internal sealed class MainWindow : Window, IDisposable
             if (estimate is null) status = "Analyse an image first.";
             else status = "No landmarks to export until the bundled inference model is integrated.";
         }
+        ImGui.Separator();
+        if (ImGui.Button("Check Brio connection"))
+        {
+            if (brioBridge.TryGetActors(out var actors, out var error))
+            {
+                brioActors = actors;
+                brioStatus = $"Connected to Brio API v2. Found {brioActors.Count} Brio actor(s).";
+            }
+            else
+            {
+                brioActors = Array.Empty<IGameObject>();
+                brioStatus = error;
+            }
+        }
+        ImGui.TextWrapped($"Brio: {brioStatus}");
         ImGui.Separator();
         ImGui.TextWrapped($"Status: {status}");
         ImGui.Spacing();
